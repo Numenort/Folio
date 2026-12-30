@@ -465,6 +465,8 @@ fun PathJumpDialog(
     )
 }
 
+private const val DELETE_CONFIRM_PHRASE = "确认删除"
+
 @Composable
 fun DeleteConfirmDialog(
     count: Int,
@@ -473,16 +475,63 @@ fun DeleteConfirmDialog(
     onDismiss: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
-    val detail = if (count == 1) "确定永久删除「$firstName」吗？此操作不可撤销。"
-    else "确定永久删除所选的 $count 项文件或文件夹吗？此操作不可撤销。"
+    var confirmInput by remember(count, firstName) { mutableStateOf("") }
+    val isConfirmed = confirmInput.trim() == DELETE_CONFIRM_PHRASE
+
+    val detail = if (count == 1) {
+        "即将永久删除「$firstName」，此操作不可撤销。"
+    } else {
+        "即将永久删除所选的 $count 项文件或文件夹（含「$firstName」等），此操作不可撤销。"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认删除", style = MaterialTheme.typography.titleMedium) },
-        text = { Text(detail, style = MaterialTheme.typography.bodyMedium) },
+        title = {
+            Text(
+                text = "危险操作：永久删除",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.danger
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "为防止误删，请在下方输入「$DELETE_CONFIRM_PHRASE」以执行删除：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = confirmInput,
+                    onValueChange = { confirmInput = it },
+                    singleLine = true,
+                    placeholder = { Text("输入：$DELETE_CONFIRM_PHRASE") },
+                    isError = confirmInput.isNotEmpty() && !isConfirmed,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
         confirmButton = {
-            TextButton(onClick = { onConfirm(); onDismiss() }) {
-                Text("删除", color = palette.danger, fontWeight = FontWeight.SemiBold)
+            TextButton(
+                enabled = isConfirmed,
+                onClick = {
+                    if (confirmInput.trim() == DELETE_CONFIRM_PHRASE) {
+                        onConfirm()
+                        onDismiss()
+                    }
+                }
+            ) {
+                Text(
+                    text = "执行删除",
+                    color = if (isConfirmed) palette.danger else palette.textMuted,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         },
         dismissButton = {
