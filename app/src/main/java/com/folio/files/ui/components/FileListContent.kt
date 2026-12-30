@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -171,7 +174,13 @@ fun FileListContent(
                             items(
                                 items = items,
                                 key = { it.path },
-                                contentType = { if (it.isDirectory) "dir_grid" else "file_grid" }
+                                contentType = {
+                                    when {
+                                        it.isDirectory -> "dir_grid"
+                                        it.isImage || it.isVideo -> "media_grid"
+                                        else -> "file_grid"
+                                    }
+                                }
                             ) { node ->
                                 FileGridCell(
                                     node = node,
@@ -205,7 +214,13 @@ fun FileListContent(
                             items(
                                 items = items,
                                 key = { it.path },
-                                contentType = { if (it.isDirectory) "dir" else "file" }
+                                contentType = {
+                                    when {
+                                        it.isDirectory -> "dir"
+                                        it.isImage || it.isVideo -> "media"
+                                        else -> "file"
+                                    }
+                                }
                             ) { node ->
                                 FileListRow(
                                     node = node,
@@ -256,39 +271,61 @@ private fun FileListRow(
     val iconSize = if (compact) 34.dp else 42.dp
     val verticalPad = if (compact) 7.dp else 10.dp
     val rowBg = if (isSelected) palette.accentSoft.copy(alpha = 0.55f) else palette.surfaceElevated
+    val dividerColor = palette.hairline
+    val dividerStartDp = if (compact) 61.dp else 69.dp
 
-    Column(
+    // Flattened single-container row: hairline divider drawn directly in drawBehind (zero extra LayoutNode!)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBg)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { onItemClick(node) },
-                    onLongClick = { onItemLongClick(node) }
-                )
-                .padding(start = 14.dp, end = 6.dp, top = verticalPad, bottom = verticalPad),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Tapping icon directly toggles quick selection without waiting for long-press
-            Box(
-                modifier = Modifier
-                    .clip(RowIconClipShape)
-                    .clickable { onIconClick(node) }
-                    .alpha(if (node.isHidden && !isSelected) 0.62f else 1f)
-            ) {
-                FileIconBadge(
-                    node = node,
-                    isSelected = isSelected,
-                    size = iconSize
+            .drawBehind {
+                val stroke = 0.5.dp.toPx()
+                val y = size.height - stroke / 2f
+                drawLine(
+                    color = dividerColor,
+                    start = Offset(dividerStartDp.toPx(), y),
+                    end = Offset(size.width, y),
+                    strokeWidth = stroke
                 )
             }
+            .combinedClickable(
+                onClick = { onItemClick(node) },
+                onLongClick = { onItemLongClick(node) }
+            )
+            .padding(start = 14.dp, end = 6.dp, top = verticalPad, bottom = verticalPad),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val iconModifier = Modifier
+            .clip(RowIconClipShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onIconClick(node) }
+            )
+            .let { base ->
+                if (node.isHidden && !isSelected) base.alpha(0.62f) else base
+            }
 
-            Spacer(Modifier.width(13.dp))
+        Box(modifier = iconModifier) {
+            FileIconBadge(
+                node = node,
+                isSelected = isSelected,
+                size = iconSize
+            )
+        }
 
-            Column(modifier = Modifier.weight(1f)) {
+        Spacer(Modifier.width(13.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            if (node.appLabel == null) {
+                SmartFileNameText(
+                    name = node.name,
+                    isDirectory = node.isDirectory,
+                    isHidden = node.isHidden,
+                    compact = compact
+                )
+            } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SmartFileNameText(
                         name = node.name,
@@ -297,83 +334,88 @@ private fun FileListRow(
                         compact = compact,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (node.appLabel != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(AppLabelBadgeShape)
-                                .background(palette.accentSoft)
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = node.appLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                                maxLines = 1
-                            )
-                        }
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(AppLabelBadgeShape)
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = node.appLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            maxLines = 1
+                        )
                     }
                 }
+            }
 
-                Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
+            Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
 
-                val metaText = remember(node.size, node.lastModified, node.isDirectory, showParentSubpath, node.parentPath) {
-                    buildString(40) {
-                        if (!node.isDirectory && node.size >= 0L) {
-                            append(FileFormatters.formatSize(node.size))
-                        } else if (node.isDirectory && node.childCount >= 0) {
-                            append(node.childCount)
-                            append(" 项")
-                        }
-                        val date = FileFormatters.formatRelativeDate(node.lastModified)
-                        if (date.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(date)
-                        }
-                        if (showParentSubpath) {
-                            val parentLabel = node.parentPath.substringAfterLast('/')
-                            if (parentLabel.isNotEmpty()) {
+            val metaText = if (!showParentSubpath && node.displayMeta.isNotEmpty()) {
+                node.displayMeta
+            } else {
+                remember(node.displayMeta, node.size, node.lastModified, node.isDirectory, showParentSubpath, node.parentPath) {
+                    val base = node.displayMeta.ifEmpty {
+                        buildString(32) {
+                            if (!node.isDirectory && node.size >= 0L) {
+                                append(FileFormatters.formatSize(node.size))
+                            } else if (node.isDirectory && node.childCount >= 0) {
+                                append(node.childCount)
+                                append(" 项")
+                            }
+                            val date = FileFormatters.formatRelativeDate(node.lastModified)
+                            if (date.isNotEmpty()) {
                                 if (isNotEmpty()) append(" · ")
-                                append(parentLabel)
+                                append(date)
                             }
                         }
                     }
-                }
-
-                if (metaText.isNotEmpty()) {
-                    Text(
-                        text = metaText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (showParentSubpath) {
+                        val parentLabel = node.parentPath.substringAfterLast('/')
+                        if (parentLabel.isNotEmpty()) {
+                            if (base.isNotEmpty()) "$base · $parentLabel" else parentLabel
+                        } else base
+                    } else base
                 }
             }
 
-            IconButton(
-                onClick = { onItemMenuClick(node) },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = "更多操作",
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(18.dp)
+            if (metaText.isNotEmpty()) {
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = if (compact) 61.dp else 69.dp),
-            thickness = 0.5.dp,
-            color = palette.hairline
-        )
+
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onItemMenuClick(node) }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "更多操作",
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
 /**
- * Preserves the file extension (e.g. ".pdf", ".mp4") even on very long filenames,
- * just like macOS Finder and Windows Explorer.
+ * Preserves the file extension (e.g. ".pdf", ".mp4") on long filenames while using a fast
+ * single-Text layout for normal-length filenames to minimize 120Hz scroll measure passes.
  */
 @Composable
 private fun SmartFileNameText(
@@ -386,7 +428,7 @@ private fun SmartFileNameText(
     val palette = FolioThemeTokens.palette
     val textColor = if (isHidden) palette.textSecondary else palette.textPrimary
     val style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
-    val dotIdx = if (isDirectory) -1 else name.lastIndexOf('.')
+    val dotIdx = if (isDirectory || name.length <= 26) -1 else name.lastIndexOf('.')
 
     if (dotIdx <= 0 || dotIdx >= name.length - 1 || name.length - dotIdx > 8) {
         Text(

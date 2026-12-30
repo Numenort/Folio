@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.folio.files.model.FileCategory
 import com.folio.files.model.FileNode
 import com.folio.files.model.StorageBackend
@@ -95,6 +96,7 @@ fun FileIconBadge(
             ImageRequest.Builder(context)
                 .data(File(node.path))
                 .size(thumbPx)
+                .precision(Precision.INEXACT)
                 .allowRgb565(true)
                 .crossfade(false)
                 .memoryCacheKey("${node.path}_${node.lastModified}_$thumbPx")

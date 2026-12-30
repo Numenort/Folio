@@ -64,6 +64,8 @@ fun SidebarDrawer(
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
     isUsageChartMode: Boolean,
+    currentRefreshRateHz: Int = 60,
+    maxRefreshRateHz: Int = 60,
     onNavigate: (String) -> Unit,
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
@@ -232,6 +234,12 @@ fun SidebarDrawer(
             ThemeModeSelector(
                 selected = themeMode,
                 onSelect = onThemeModeSelected
+            )
+
+            Spacer(Modifier.height(12.dp))
+            RefreshRateBadge(
+                currentHz = currentRefreshRateHz,
+                maxHz = maxRefreshRateHz
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -409,6 +417,58 @@ private fun ThemeModeSelector(
                     color = if (isSelected) palette.textPrimary else palette.textSecondary
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RefreshRateBadge(
+    currentHz: Int,
+    maxHz: Int
+) {
+    val palette = FolioThemeTokens.palette
+    val isHighActive = currentHz >= 90
+    val isSystemCapped = maxHz >= 90 && currentHz < 90
+    val pillColor = when {
+        isHighActive -> palette.success
+        isSystemCapped -> palette.warning
+        else -> palette.textMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surfaceSubtle.copy(alpha = 0.65f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "当前帧率",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(pillColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (maxHz > currentHz) "${currentHz}Hz / 最高 ${maxHz}Hz" else "${currentHz}Hz",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pillColor
+                )
+            }
+        }
+        if (isSystemCapped) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "系统当前将本应用限制在 ${currentHz}Hz，可在系统「显示和亮度 → 屏幕刷新率」中设为高刷或为 Folio 单独开启。",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textMuted
+            )
         }
     }
 }

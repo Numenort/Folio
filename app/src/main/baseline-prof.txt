@@ -1,0 +1,18 @@
+# ART Baseline Profile for Folio — pre-compiles startup, file engines, and 120Hz LazyColumn hot paths at install time
+HSPLcom/folio/files/FolioApplication;->**(**)**
+HSPLcom/folio/files/MainActivity;->**(**)**
+HSPLcom/folio/files/MainActivityKt;->**(**)**
+HSPLcom/folio/files/engine/**;->**(**)**
+HSPLcom/folio/files/model/**;->**(**)**
+HSPLcom/folio/files/data/**;->**(**)**
+HSPLcom/folio/files/util/**;->**(**)**
+HSPLcom/folio/files/ui/theme/**;->**(**)**
+HSPLcom/folio/files/ui/viewmodel/**;->**(**)**
+HSPLcom/folio/files/ui/components/**;->**(**)**
+HSPLandroidx/compose/foundation/lazy/**;->**(**)**
+HSPLandroidx/compose/foundation/gestures/**;->**(**)**
+HSPLandroidx/compose/ui/layout/**;->**(**)**
+HSPLandroidx/compose/ui/node/**;->**(**)**
+HSPLandroidx/compose/ui/graphics/**;->**(**)**
+HSPLandroidx/compose/runtime/**;->**(**)**
+HSPLcoil/**;->**(**)**

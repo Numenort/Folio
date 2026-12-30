@@ -55,6 +55,7 @@ import com.folio.files.ui.components.TopBrowserBar
 import com.folio.files.ui.theme.FolioTheme
 import com.folio.files.ui.viewmodel.FileBrowserViewModel
 import com.folio.files.ui.viewmodel.PreviewModalState
+import com.folio.files.util.HighRefreshRateHelper
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -76,9 +77,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var currentRefreshRateHz by mutableStateOf(60)
+    private var maxRefreshRateHz by mutableStateOf(60)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        refreshDisplayRate()
 
         (application as FolioApplication).shizukuController.register()
 
@@ -87,6 +92,8 @@ class MainActivity : ComponentActivity() {
             FolioTheme(themeMode = state.themeMode) {
                 FolioBrowserScreen(
                     viewModel = viewModel,
+                    currentRefreshRateHz = currentRefreshRateHz,
+                    maxRefreshRateHz = maxRefreshRateHz,
                     onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
                     onLaunchSafTreePicker = ::launchSafTreePicker
                 )
@@ -96,7 +103,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshDisplayRate()
         viewModel.onResumeRefresh()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            refreshDisplayRate()
+        }
+    }
+
+    private fun refreshDisplayRate() {
+        currentRefreshRateHz = HighRefreshRateHelper.enableAdaptiveHighRefreshRate(this)
+        maxRefreshRateHz = HighRefreshRateHelper.getMaxSupportedRefreshRateHz(this)
     }
 
     override fun onDestroy() {
@@ -134,6 +154,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun FolioBrowserScreen(
     viewModel: FileBrowserViewModel,
+    currentRefreshRateHz: Int,
+    maxRefreshRateHz: Int,
     onRequestAllFilesPermission: () -> Unit,
     onLaunchSafTreePicker: (String) -> Unit
 ) {
@@ -198,6 +220,8 @@ private fun FolioBrowserScreen(
                 shizukuStatus = state.shizukuStatus,
                 themeMode = state.themeMode,
                 isUsageChartMode = state.isUsageChartMode,
+                currentRefreshRateHz = currentRefreshRateHz,
+                maxRefreshRateHz = maxRefreshRateHz,
                 onNavigate = { target ->
                     viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
                     viewModel.navigateTo(target)

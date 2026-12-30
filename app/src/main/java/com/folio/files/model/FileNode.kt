@@ -71,7 +71,8 @@ data class FileNode(
     val childCount: Int = -1,
     val backend: StorageBackend = StorageBackend.LOCAL_POSIX,
     val category: FileCategory = FileCategory.from(extension, isDirectory),
-    val appLabel: String? = null
+    val appLabel: String? = null,
+    val displayMeta: String = ""
 ) {
     val isImage: Boolean get() = category == FileCategory.IMAGE
     val isVideo: Boolean get() = category == FileCategory.VIDEO

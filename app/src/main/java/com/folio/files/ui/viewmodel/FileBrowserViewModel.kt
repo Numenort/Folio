@@ -32,6 +32,7 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
 import com.folio.files.util.ExternalFileOpener
+import com.folio.files.util.FileFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -475,7 +476,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 val rawCached = if (!forceReload) engine.getCachedListing(targetPath, sortCfg.showHidden) else null
                 if (rawCached != null) {
                     val sorted = withContext(Dispatchers.Default) {
-                        NaturalSortComparator.sortNodes(rawCached.items, sortCfg)
+                        preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCached.items, sortCfg))
                     }
                     engine.cacheSortedOrder(targetPath, sortCfg, sorted)
                     rawCurrentItems = rawCached.items
@@ -503,7 +504,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             val listing = engine.listDirectory(targetPath, sortCfg.showHidden)
             val currentSort = _uiState.value.sortConfig
             val sorted = withContext(Dispatchers.Default) {
-                NaturalSortComparator.sortNodes(listing.items, currentSort)
+                preformatDisplayMeta(NaturalSortComparator.sortNodes(listing.items, currentSort))
             }
             engine.cacheSortedOrder(targetPath, currentSort, sorted)
             rawCurrentItems = listing.items
@@ -607,7 +608,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             viewModelScope.launch {
                 val sorted = withContext(Dispatchers.Default) {
-                    NaturalSortComparator.sortNodes(rawCurrentItems, updated)
+                    preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, updated))
                 }
                 _uiState.update { cur ->
                     cur.copy(
@@ -692,7 +693,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             val cfg = _uiState.value.sortConfig
             val hits = engine.search(currentPath, trimmed, cfg.showHidden, maxResults = 300)
             val sorted = withContext(Dispatchers.Default) {
-                NaturalSortComparator.sortNodes(hits, cfg)
+                preformatDisplayMeta(NaturalSortComparator.sortNodes(hits, cfg))
             }
             _uiState.update { it.copy(items = sorted, isSearchingDeep = false) }
         }
@@ -1116,6 +1117,31 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 shizukuController.requestPermission()
             }
             else -> shizukuController.requestPermission()
+        }
+    }
+
+    private fun preformatDisplayMeta(nodes: List<FileNode>): List<FileNode> {
+        if (nodes.isEmpty()) return nodes
+        val nowMs = System.currentTimeMillis()
+        return nodes.map { node ->
+            if (node.displayMeta.isNotEmpty()) {
+                node
+            } else {
+                val meta = buildString(32) {
+                    if (!node.isDirectory && node.size >= 0L) {
+                        append(FileFormatters.formatSize(node.size))
+                    } else if (node.isDirectory && node.childCount >= 0) {
+                        append(node.childCount)
+                        append(" 项")
+                    }
+                    val date = FileFormatters.formatRelativeDate(node.lastModified, nowMs)
+                    if (date.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(date)
+                    }
+                }
+                node.copy(displayMeta = meta)
+            }
         }
     }
 
