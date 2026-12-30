@@ -45,12 +45,15 @@ jobs:
         run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Decode optional release keystore
-        if: ${{ secrets.FOLIO_KEYSTORE_BASE64 != '' }}
         env:
           FOLIO_KEYSTORE_BASE64: ${{ secrets.FOLIO_KEYSTORE_BASE64 }}
         run: |
-          echo "$FOLIO_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
-          echo "FOLIO_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+          if [ -n "$FOLIO_KEYSTORE_BASE64" ]; then
+            echo "$FOLIO_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "FOLIO_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "No release keystore secret configured; building unsigned Release APK alongside Debug APK."
+          fi
 
       - name: Build Debug & Release APKs
         env:
