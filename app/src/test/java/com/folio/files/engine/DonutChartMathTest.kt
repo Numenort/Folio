@@ -89,4 +89,26 @@ class DonutChartMathTest {
         val outHit = DonutChartMath.hitTest(250f, 250f, cx, cy, innerR, outerR, slices)
         assertEquals(DonutChartMath.HitZoneType.NONE, outHit.zone)
     }
+
+    @Test
+    fun systemVirtualSliceGetsDedicatedColorAndPreservesFull360Sweep() {
+        val entries = listOf(
+            DonutChartMath.RawEntry("/storage/emulated/0/DCIM", "DCIM", true, 40_000L),
+            DonutChartMath.RawEntry("/storage/emulated/0/Android", "Android", true, 60_000L),
+            DonutChartMath.RawEntry(
+                path = DonutChartMath.SYSTEM_VIRTUAL_PATH,
+                name = "应用与系统占用",
+                isDirectory = false,
+                bytes = 100_000L,
+                isSystemVirtual = true
+            )
+        )
+        val (slices, ranked) = DonutChartMath.buildChartData(entries)
+        assertEquals(3, slices.size)
+        val sysSlice = slices.first { it.isSystemVirtual }
+        assertEquals(DonutChartMath.SYSTEM_COLOR_INDEX, sysSlice.colorIndex)
+        assertEquals(0.5f, sysSlice.fraction, 0.001f)
+        assertEquals(360f, slices.sumOf { it.sweepAngleDeg.toDouble() }.toFloat(), 0.01f)
+        assertTrue(ranked.first().isSystemVirtual)
+    }
 }

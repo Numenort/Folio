@@ -13,7 +13,9 @@ data class StorageUsageItem(
     val fileCount: Int = 0,
     val node: FileNode? = null,
     val isOthersGroup: Boolean = false,
-    val othersCount: Int = 0
+    val othersCount: Int = 0,
+    val isSystemVirtual: Boolean = false,
+    val subtitleOverride: String? = null
 )
 
 @Immutable
@@ -29,6 +31,7 @@ data class DonutSlice(
     val colorIndex: Int,
     val isOthersGroup: Boolean = false,
     val othersCount: Int = 0,
+    val isSystemVirtual: Boolean = false,
     val node: FileNode? = null
 )
 
@@ -36,7 +39,12 @@ data class DonutSlice(
 data class StorageAnalysisState(
     val path: String = "",
     val totalBytes: Long = 0L,
+    val scannedUserBytes: Long = 0L,
+    val systemAndAppsBytes: Long = 0L,
+    val volumeTotalBytes: Long = 0L,
     val totalFileCount: Int = 0,
+    val includesRestrictedAndroidDirs: Boolean = false,
+    val skippedRestrictedAndroidDirs: Boolean = false,
     val slices: List<DonutSlice> = emptyList(),
     val rankedItems: List<StorageUsageItem> = emptyList(),
     val isScanning: Boolean = false,

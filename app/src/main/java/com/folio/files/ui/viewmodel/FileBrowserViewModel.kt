@@ -167,8 +167,13 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             shizukuController.status.collect { status ->
                 val prev = _uiState.value.shizukuStatus
                 _uiState.update { it.copy(shizukuStatus = status) }
-                if (status == ShizukuStatus.READY && prev != ShizukuStatus.READY && _uiState.value.isCurrentPathRestricted) {
-                    refreshCurrentDirectory(forceReload = true)
+                if (status == ShizukuStatus.READY && prev != ShizukuStatus.READY) {
+                    storageAnalyzer.invalidate()
+                    if (_uiState.value.isCurrentPathRestricted) {
+                        refreshCurrentDirectory(forceReload = true)
+                    } else if (_uiState.value.isUsageChartMode) {
+                        analyzeCurrentDirectory(forceRefresh = false)
+                    }
                 }
             }
         }
@@ -188,6 +193,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     builtInShortcuts = shortcuts,
                     breadcrumbs = PathRouter.buildBreadcrumbs(cur.currentPath, vols)
                 )
+            }
+            if (_uiState.value.isUsageChartMode) {
+                analyzeCurrentDirectory(forceRefresh = false)
             }
         }
 
@@ -568,11 +576,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         analysisJob?.cancel()
         val state = _uiState.value
         val path = state.currentPath
-        val showHidden = state.sortConfig.showHidden
         if (!state.hasAllFilesPermission && !state.isCurrentPathRestricted) return
 
         analysisJob = viewModelScope.launch {
-            storageAnalyzer.analyzeDirectory(path, showHidden, forceRefresh).collect { analysis ->
+            val vols = state.volumes.ifEmpty { storageRepo.getStorageVolumes() }
+            storageAnalyzer.analyzeDirectory(path, vols, forceRefresh).collect { analysis ->
                 if (_uiState.value.currentPath == analysis.path) {
                     _uiState.update { it.copy(storageAnalysis = analysis) }
                 }
@@ -581,20 +589,21 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onUsageSliceClick(slice: DonutSlice) {
-        if (slice.isDirectory && slice.path != null) {
-            navigateTo(slice.path, recordHistory = true)
-        } else if (!slice.isOthersGroup && slice.node != null) {
-            onFileClicked(slice.node)
-        } else if (slice.isOthersGroup) {
-            emitToast("下方列表可查看全部 ${slice.othersCount} 个较小项目")
+        when {
+            slice.isSystemVirtual -> emitToast("包含已装 App 本体、/data/data 私有数据及系统分区，无 Root 不可浏览")
+            slice.isDirectory && slice.path != null -> navigateTo(slice.path, recordHistory = true)
+            !slice.isOthersGroup && slice.node != null -> onFileClicked(slice.node)
+            slice.isOthersGroup -> emitToast("下方列表可查看全部 ${slice.othersCount} 个较小项目")
         }
     }
 
     fun onUsageItemClick(item: StorageUsageItem) {
-        if (item.isDirectory) {
-            navigateTo(item.path, recordHistory = true)
-        } else if (item.node != null) {
-            onFileClicked(item.node)
+        when {
+            item.isSystemVirtual -> emitToast(
+                item.subtitleOverride ?: "包含已装 App 本体、/data/data 私有数据及系统分区，无 Root 不可浏览"
+            )
+            item.isDirectory -> navigateTo(item.path, recordHistory = true)
+            item.node != null -> onFileClicked(item.node)
         }
     }
 

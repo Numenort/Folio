@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -74,7 +75,8 @@ private val DonutSliceColors = listOf(
     Color(0xFF10B981), // Emerald Mint
     Color(0xFF06B6D4), // Cyan Teal
     Color(0xFFEC4899), // Fuchsia Pink
-    Color(0xFF94A3B8)  // Soft Slate ("其他")
+    Color(0xFF94A3B8), // Soft Slate ("其他")
+    Color(0xFF64748B)  // Muted Graphite ("应用与系统占用")
 )
 
 fun donutColorForIndex(index: Int): Color =
@@ -252,6 +254,18 @@ private fun DonutSummaryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent
                         )
+                    } else if (analysis.includesRestrictedAndroidDirs) {
+                        Text(
+                            text = "已含 Android/data · 点击扇区或目录可下钻",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.success
+                        )
+                    } else if (analysis.skippedRestrictedAndroidDirs) {
+                        Text(
+                            text = "未含 Android/data（连接 Shizuku 可补全统计）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning
+                        )
                     } else {
                         Text(
                             text = "点击扇区或下方目录即可下钻查看",
@@ -417,6 +431,12 @@ private fun DonutSummaryCard(
                             color = palette.accent
                         )
                     }
+                } else if (analysis.volumeTotalBytes > 0L && analysis.systemAndAppsBytes > 0L) {
+                    Text(
+                        text = "共 ${FileFormatters.formatSize(analysis.volumeTotalBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
                 } else if (analysis.totalFileCount > 0) {
                     Text(
                         text = "${analysis.totalFileCount} 个文件",
@@ -424,6 +444,31 @@ private fun DonutSummaryCard(
                         color = palette.textMuted
                     )
                 }
+            }
+        }
+
+        // Volume reconciliation strip when showing disk-total vs user files
+        if (!analysis.isScanning && analysis.systemAndAppsBytes > 0L) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceSubtle.copy(alpha = 0.7f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "存储文件 ${FileFormatters.formatSize(analysis.scannedUserBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+                Text(
+                    text = "应用与系统 ${FileFormatters.formatSize(analysis.systemAndAppsBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted
+                )
             }
         }
 
@@ -512,6 +557,22 @@ private fun StorageUsageBreakdownRow(
                     size = 36.dp
                 )
                 Spacer(Modifier.width(11.dp))
+            } else if (item.isSystemVirtual) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(sliceColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
+                        contentDescription = null,
+                        tint = sliceColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -541,6 +602,16 @@ private fun StorageUsageBreakdownRow(
                             )
                         }
                     }
+                }
+                if (item.subtitleOverride != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.subtitleOverride,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.height(4.dp))
                 // Proportional bar matching slice color

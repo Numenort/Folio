@@ -1,11 +1,13 @@
 package com.folio.files.engine
 
+import android.os.Build
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.DonutSlice
 import com.folio.files.model.FileNode
 import com.folio.files.model.StorageAnalysisState
 import com.folio.files.model.StorageBackend
 import com.folio.files.model.StorageUsageItem
+import com.folio.files.model.StorageVolumeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -26,6 +28,7 @@ import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -38,6 +41,8 @@ object DonutChartMath {
 
     const val MAX_PRIMARY_SLICES = 7
     const val OTHERS_COLOR_INDEX = 7
+    const val SYSTEM_COLOR_INDEX = 8
+    const val SYSTEM_VIRTUAL_PATH = "__system_and_apps__"
     private const val MIN_SLICE_FRACTION_AFTER_TOP = 0.018f
     private const val MIN_VISIBLE_SWEEP_DEG = 3.5f
 
@@ -47,36 +52,52 @@ object DonutChartMath {
         val isDirectory: Boolean,
         val bytes: Long,
         val fileCount: Int = 0,
-        val node: FileNode? = null
+        val node: FileNode? = null,
+        val isSystemVirtual: Boolean = false,
+        val subtitleOverride: String? = null
     )
 
     fun buildChartData(entries: List<RawEntry>): Pair<List<DonutSlice>, List<StorageUsageItem>> {
         val sorted = entries.sortedWith(
-            compareByDescending<RawEntry> { it.bytes }
+            compareBy<RawEntry> { it.isSystemVirtual }
+                .thenByDescending { it.bytes }
                 .thenByDescending { it.isDirectory }
                 .thenBy { it.name.lowercase() }
         )
-        val totalBytes = sorted.sumOf { it.bytes.coerceAtLeast(0L) }
-        if (sorted.isEmpty() || totalBytes <= 0L) {
-            val zeroItems = sorted.map { entry ->
+        // Re-rank visual order by bytes descending (with system virtual naturally included in rank)
+        val rankedRaw = entries.sortedWith(
+            compareByDescending<RawEntry> { it.bytes }
+                .thenBy { it.isSystemVirtual }
+                .thenByDescending { it.isDirectory }
+                .thenBy { it.name.lowercase() }
+        )
+
+        val totalBytes = rankedRaw.sumOf { it.bytes.coerceAtLeast(0L) }
+        if (rankedRaw.isEmpty() || totalBytes <= 0L) {
+            val zeroItems = rankedRaw.map { entry ->
                 StorageUsageItem(
                     path = entry.path,
                     name = entry.name,
                     isDirectory = entry.isDirectory,
                     bytes = entry.bytes.coerceAtLeast(0L),
                     fraction = 0f,
-                    colorIndex = OTHERS_COLOR_INDEX,
+                    colorIndex = if (entry.isSystemVirtual) SYSTEM_COLOR_INDEX else OTHERS_COLOR_INDEX,
                     fileCount = entry.fileCount,
-                    node = entry.node
+                    node = entry.node,
+                    isSystemVirtual = entry.isSystemVirtual,
+                    subtitleOverride = entry.subtitleOverride
                 )
             }
             return emptyList<DonutSlice>() to zeroItems
         }
 
+        val systemEntry = sorted.firstOrNull { it.isSystemVirtual && it.bytes > 0L }
+        val userEntries = rankedRaw.filterNot { it.isSystemVirtual }
+
         val primaryEntries = ArrayList<RawEntry>(MAX_PRIMARY_SLICES)
         val tailEntries = ArrayList<RawEntry>()
 
-        for (entry in sorted) {
+        for (entry in userEntries) {
             val safeBytes = entry.bytes.coerceAtLeast(0L)
             if (safeBytes == 0L) {
                 tailEntries.add(entry)
@@ -92,7 +113,6 @@ object DonutChartMath {
             }
         }
 
-        // If tail only has 1 non-zero item and we have room, show it directly instead of "其他 (1 项)"
         val nonZeroTail = tailEntries.filter { it.bytes > 0L }
         if (nonZeroTail.size == 1 && primaryEntries.size < MAX_PRIMARY_SLICES) {
             val single = nonZeroTail.first()
@@ -105,21 +125,26 @@ object DonutChartMath {
             primaryColorByPath[entry.path] = idx % OTHERS_COLOR_INDEX
         }
 
-        val rankedItems = sorted.map { entry ->
+        val rankedItems = rankedRaw.map { entry ->
             val safeBytes = entry.bytes.coerceAtLeast(0L)
+            val colorIdx = when {
+                entry.isSystemVirtual -> SYSTEM_COLOR_INDEX
+                else -> primaryColorByPath[entry.path] ?: OTHERS_COLOR_INDEX
+            }
             StorageUsageItem(
                 path = entry.path,
                 name = entry.name,
                 isDirectory = entry.isDirectory,
                 bytes = safeBytes,
                 fraction = (safeBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f),
-                colorIndex = primaryColorByPath[entry.path] ?: OTHERS_COLOR_INDEX,
+                colorIndex = colorIdx,
                 fileCount = entry.fileCount,
-                node = entry.node
+                node = entry.node,
+                isSystemVirtual = entry.isSystemVirtual,
+                subtitleOverride = entry.subtitleOverride
             )
         }
 
-        // Assemble slice descriptors (primary slices + optional "其他" slice)
         data class PreSlice(
             val id: String,
             val label: String,
@@ -130,10 +155,11 @@ object DonutChartMath {
             val colorIndex: Int,
             val isOthersGroup: Boolean,
             val othersCount: Int,
+            val isSystemVirtual: Boolean,
             val node: FileNode?
         )
 
-        val preSlices = ArrayList<PreSlice>(primaryEntries.size + 1)
+        val preSlices = ArrayList<PreSlice>(primaryEntries.size + 2)
         primaryEntries.forEachIndexed { idx, entry ->
             val safeBytes = entry.bytes.coerceAtLeast(0L)
             preSlices.add(
@@ -147,6 +173,7 @@ object DonutChartMath {
                     colorIndex = idx % OTHERS_COLOR_INDEX,
                     isOthersGroup = false,
                     othersCount = 0,
+                    isSystemVirtual = false,
                     node = entry.node
                 )
             )
@@ -166,17 +193,36 @@ object DonutChartMath {
                     colorIndex = OTHERS_COLOR_INDEX,
                     isOthersGroup = true,
                     othersCount = remainingNonZero.size,
+                    isSystemVirtual = false,
                     node = null
                 )
             )
         }
 
-        // Guarantee tiny non-zero slices stay visible/tappable while keeping sum == 360f
+        if (systemEntry != null) {
+            val safeBytes = systemEntry.bytes.coerceAtLeast(0L)
+            preSlices.add(
+                PreSlice(
+                    id = SYSTEM_VIRTUAL_PATH,
+                    label = systemEntry.name,
+                    path = null,
+                    isDirectory = false,
+                    bytes = safeBytes,
+                    fraction = (safeBytes.toDouble() / totalBytes.toDouble()).toFloat(),
+                    colorIndex = SYSTEM_COLOR_INDEX,
+                    isOthersGroup = false,
+                    othersCount = 0,
+                    isSystemVirtual = true,
+                    node = null
+                )
+            )
+        }
+
         val rawSweeps = preSlices.map { (it.fraction * 360f).coerceAtLeast(MIN_VISIBLE_SWEEP_DEG) }
         val sweepSum = rawSweeps.sum().coerceAtLeast(1f)
         val scale = 360f / sweepSum
 
-        var cursor = -90f // Start cleanly at 12 o'clock
+        var cursor = -90f
         val slices = preSlices.mapIndexed { idx, pre ->
             val sweep = rawSweeps[idx] * scale
             val slice = DonutSlice(
@@ -191,6 +237,7 @@ object DonutChartMath {
                 colorIndex = pre.colorIndex,
                 isOthersGroup = pre.isOthersGroup,
                 othersCount = pre.othersCount,
+                isSystemVirtual = pre.isSystemVirtual,
                 node = pre.node
             )
             cursor += sweep
@@ -211,10 +258,6 @@ object DonutChartMath {
         val slice: DonutSlice? = null
     )
 
-    /**
-     * Hit-tests a tap point relative to the donut circle center.
-     * Angles run clockwise from 12 o'clock (-90°).
-     */
     fun hitTest(
         tapX: Float,
         tapY: Float,
@@ -237,7 +280,6 @@ object DonutChartMath {
         }
         if (slices.isEmpty()) return HitResult(HitZoneType.NONE)
 
-        // atan2 returns -180..180 where 0 is 3 o'clock; convert to 0..360 clockwise from 12 o'clock
         val degFromThree = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
         val clockwiseFromTwelve = (degFromThree + 90f + 360f) % 360f
 
@@ -247,7 +289,6 @@ object DonutChartMath {
             if (clockwiseFromTwelve >= start && clockwiseFromTwelve <= end) {
                 return HitResult(HitZoneType.SLICE, slice)
             }
-            // Handle wraparound near 360°
             if (end > 360f && clockwiseFromTwelve <= (end - 360f)) {
                 return HitResult(HitZoneType.SLICE, slice)
             }
@@ -259,10 +300,12 @@ object DonutChartMath {
 /**
  * High-performance bottom-up cached storage usage analyzer.
  *
- * Key performance property:
- * Scanning a parent folder (e.g. /storage/emulated/0) automatically populates the recursive
- * byte totals of EVERY descendant subfolder in [subtreeCache]. Drilling into any child
- * folder subsequently builds its new inner donut chart in < 2ms with zero disk re-walk!
+ * Enhancements:
+ * 1. Always includes hidden (dot-prefixed) directories/files so hidden caches & trash bins are counted.
+ * 2. When walking /Android on Android 11+, automatically switches to Shizuku (or SAF) for
+ *    /Android/data and /Android/obb so app external data & OBB packages are accurately counted!
+ * 3. On a storage volume root (e.g. /storage/emulated/0), reconciles total StatFs used bytes
+ *    against scanned user files to transparently display "应用与系统占用" (installed APKs + /data/data).
  */
 class StorageAnalyzer(
     private val engine: UnifiedFileEngine
@@ -270,6 +313,8 @@ class StorageAnalyzer(
     private data class SubtreeMetrics(
         val totalBytes: Long,
         val fileCount: Int,
+        val includesRestricted: Boolean,
+        val skippedRestricted: Boolean,
         val scannedAtMs: Long
     )
 
@@ -281,7 +326,6 @@ class StorageAnalyzer(
             return
         }
         val norm = PathRouter.normalize(path)
-        // Evict the modified path, all its ancestors (whose sums changed), and its descendants
         val keysToRemove = subtreeCache.keys.filter { key ->
             key == norm ||
                 key.startsWith("$norm/") ||
@@ -292,23 +336,23 @@ class StorageAnalyzer(
         }
     }
 
-    /**
-     * Streams progressive [StorageAnalysisState] updates for [directoryPath].
-     * Emits immediately from cache when available; on cold scans fans out across a bounded
-     * 4-worker parallel pool to saturate UFS flash IOPS on multi-core phones.
-     */
     fun analyzeDirectory(
         directoryPath: String,
-        showHidden: Boolean,
+        volumes: List<StorageVolumeInfo> = emptyList(),
         forceRefresh: Boolean = false
     ): Flow<StorageAnalysisState> = channelFlow {
         val normPath = PathRouter.normalize(directoryPath)
+        val allowedRoots = volumes.map { PathRouter.normalize(it.rootPath) }
+            .ifEmpty { listOf(PathRouter.DEFAULT_PRIMARY_ROOT) }
+        val matchedRootVolume = volumes.firstOrNull { PathRouter.normalize(it.rootPath) == normPath }
+
         if (forceRefresh) {
             invalidate(normPath)
             engine.shizukuEngine.invalidateSizeCache(normPath)
         }
 
-        val listing = engine.listDirectory(normPath, showHidden)
+        // Always include hidden files/folders in storage space analysis so nothing is silently omitted
+        val listing = engine.listDirectory(normPath, showHidden = true)
         if (listing.accessState != DirectoryAccessState.ACCESSIBLE &&
             listing.accessState != DirectoryAccessState.PARTIAL_SAF_ACCESS
         ) {
@@ -323,94 +367,155 @@ class StorageAnalyzer(
         }
 
         val children = listing.items
-        if (children.isEmpty()) {
+        if (children.isEmpty() && matchedRootVolume == null) {
             send(StorageAnalysisState(path = normPath, totalBytes = 0L, isScanning = false))
             return@channelFlow
         }
 
-        // Fast-path check: if every direct child directory is already cached, emit instantly in 0ms!
-        val allCached = children.all { child ->
-            !child.isDirectory || subtreeCache.containsKey(child.path)
-        }
-        if (allCached) {
-            val entries = children.map { child ->
-                if (child.isDirectory) {
-                    val m = subtreeCache[child.path]
+        val shizukuReady = engine.shizukuEngine.isReady()
+
+        fun buildStateFromMaps(
+            bytesMap: Map<String, Long>,
+            filesMap: Map<String, Int>,
+            includedRestricted: Boolean,
+            skippedRestricted: Boolean,
+            scanning: Boolean
+        ): StorageAnalysisState {
+            val entries = ArrayList<DonutChartMath.RawEntry>(children.size + 1)
+            for (child in children) {
+                entries.add(
                     DonutChartMath.RawEntry(
                         path = child.path,
                         name = child.name,
-                        isDirectory = true,
-                        bytes = m?.totalBytes ?: 0L,
-                        fileCount = m?.fileCount ?: 0,
+                        isDirectory = child.isDirectory,
+                        bytes = bytesMap[child.path] ?: 0L,
+                        fileCount = filesMap[child.path] ?: 0,
                         node = child
                     )
-                } else {
-                    DonutChartMath.RawEntry(
-                        path = child.path,
-                        name = child.name,
-                        isDirectory = false,
-                        bytes = child.size.coerceAtLeast(0L),
-                        fileCount = 1,
-                        node = child
-                    )
-                }
+                )
             }
-            val (slices, ranked) = DonutChartMath.buildChartData(entries)
-            val totalBytes = entries.sumOf { it.bytes }
+            val scannedUserBytes = entries.sumOf { it.bytes.coerceAtLeast(0L) }
             val totalFiles = entries.sumOf { it.fileCount }
-            subtreeCache[normPath] = SubtreeMetrics(totalBytes, totalFiles, System.currentTimeMillis())
-            send(
-                StorageAnalysisState(
-                    path = normPath,
-                    totalBytes = totalBytes,
-                    totalFileCount = totalFiles,
-                    slices = slices,
-                    rankedItems = ranked,
-                    isScanning = false
-                )
-            )
-            return@channelFlow
-        }
 
-        // Cold scan: initialize files & cached dirs immediately, then scan uncached subdirs in parallel
-        val workingBytes = ConcurrentHashMap<String, Long>(children.size)
-        val workingFiles = ConcurrentHashMap<String, Int>(children.size)
-        for (child in children) {
-            if (!child.isDirectory) {
-                workingBytes[child.path] = child.size.coerceAtLeast(0L)
-                workingFiles[child.path] = 1
-            } else {
-                val cached = subtreeCache[child.path]
-                workingBytes[child.path] = cached?.totalBytes ?: 0L
-                workingFiles[child.path] = cached?.fileCount ?: 0
-            }
-        }
-
-        fun buildSnapshot(scanning: Boolean): StorageAnalysisState {
-            val entries = children.map { child ->
-                DonutChartMath.RawEntry(
-                    path = child.path,
-                    name = child.name,
-                    isDirectory = child.isDirectory,
-                    bytes = workingBytes[child.path] ?: 0L,
-                    fileCount = workingFiles[child.path] ?: 0,
-                    node = child
+            // Reconcile disk total used vs scanned user files on volume root once scan settles
+            var systemBytes = 0L
+            val volTotal = matchedRootVolume?.totalBytes ?: 0L
+            val volUsed = matchedRootVolume?.usedBytes ?: 0L
+            if (!scanning && matchedRootVolume != null && volUsed > scannedUserBytes) {
+                systemBytes = volUsed - scannedUserBytes
+                val hint = if (skippedRestricted && !shizukuReady) {
+                    "已装应用、/data/data 及未授权的 Android/data（连接 Shizuku 可拆分统计）"
+                } else {
+                    "已装应用本体、/data/data 私有数据及系统分区（无 Root 不可浏览）"
+                }
+                entries.add(
+                    DonutChartMath.RawEntry(
+                        path = DonutChartMath.SYSTEM_VIRTUAL_PATH,
+                        name = "应用与系统占用",
+                        isDirectory = false,
+                        bytes = systemBytes,
+                        fileCount = 0,
+                        isSystemVirtual = true,
+                        subtitleOverride = hint
+                    )
                 )
             }
+
             val (slices, ranked) = DonutChartMath.buildChartData(entries)
             return StorageAnalysisState(
                 path = normPath,
-                totalBytes = entries.sumOf { it.bytes },
-                totalFileCount = entries.sumOf { it.fileCount },
+                totalBytes = scannedUserBytes + systemBytes,
+                scannedUserBytes = scannedUserBytes,
+                systemAndAppsBytes = systemBytes,
+                volumeTotalBytes = volTotal,
+                totalFileCount = totalFiles,
+                includesRestrictedAndroidDirs = includedRestricted,
+                skippedRestrictedAndroidDirs = skippedRestricted,
                 slices = slices,
                 rankedItems = ranked,
                 isScanning = scanning
             )
         }
 
-        send(buildSnapshot(scanning = true))
+        // Fast-path: check if every child dir is already cached (and not missing newly-unlocked Shizuku data)
+        val allCached = children.all { child ->
+            if (!child.isDirectory) true
+            else {
+                val m = subtreeCache[child.path]
+                m != null && !(shizukuReady && m.skippedRestricted)
+            }
+        }
+        if (allCached) {
+            val bytesMap = HashMap<String, Long>(children.size)
+            val filesMap = HashMap<String, Int>(children.size)
+            var anyIncluded = false
+            var anySkipped = false
+            for (child in children) {
+                if (!child.isDirectory) {
+                    bytesMap[child.path] = child.size.coerceAtLeast(0L)
+                    filesMap[child.path] = 1
+                } else {
+                    val m = subtreeCache[child.path]!!
+                    bytesMap[child.path] = m.totalBytes
+                    filesMap[child.path] = m.fileCount
+                    if (m.includesRestricted) anyIncluded = true
+                    if (m.skippedRestricted) anySkipped = true
+                }
+            }
+            val finalState = buildStateFromMaps(bytesMap, filesMap, anyIncluded, anySkipped, scanning = false)
+            subtreeCache[normPath] = SubtreeMetrics(
+                totalBytes = finalState.scannedUserBytes,
+                fileCount = finalState.totalFileCount,
+                includesRestricted = anyIncluded,
+                skippedRestricted = anySkipped,
+                scannedAtMs = System.currentTimeMillis()
+            )
+            send(finalState)
+            return@channelFlow
+        }
 
-        val dirsToScan = children.filter { it.isDirectory && !subtreeCache.containsKey(it.path) }
+        // Cold or partial scan: initialize known items immediately, then scan remaining subdirs in parallel
+        val workingBytes = ConcurrentHashMap<String, Long>(children.size)
+        val workingFiles = ConcurrentHashMap<String, Int>(children.size)
+        val includedRestrictedFlag = AtomicBoolean(false)
+        val skippedRestrictedFlag = AtomicBoolean(false)
+
+        for (child in children) {
+            if (!child.isDirectory) {
+                workingBytes[child.path] = child.size.coerceAtLeast(0L)
+                workingFiles[child.path] = 1
+            } else {
+                val cached = subtreeCache[child.path]
+                if (cached != null && !(shizukuReady && cached.skippedRestricted)) {
+                    workingBytes[child.path] = cached.totalBytes
+                    workingFiles[child.path] = cached.fileCount
+                    if (cached.includesRestricted) includedRestrictedFlag.set(true)
+                    if (cached.skippedRestricted) skippedRestrictedFlag.set(true)
+                } else {
+                    workingBytes[child.path] = 0L
+                    workingFiles[child.path] = 0
+                }
+            }
+        }
+
+        send(
+            buildStateFromMaps(
+                workingBytes,
+                workingFiles,
+                includedRestrictedFlag.get(),
+                skippedRestrictedFlag.get(),
+                scanning = true
+            )
+        )
+
+        val dirsToScan = children.filter { child ->
+            if (!child.isDirectory) false
+            else {
+                val m = subtreeCache[child.path]
+                m == null || (shizukuReady && m.skippedRestricted)
+            }
+        }
+
         val semaphore = Semaphore(permits = 4)
         val lastEmitMs = AtomicLong(System.currentTimeMillis())
 
@@ -419,58 +524,121 @@ class StorageAnalyzer(
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
-                        val metrics = if (child.backend == StorageBackend.LOCAL_POSIX ||
-                            child.backend == StorageBackend.SD_CARD
-                        ) {
-                            scanPosixSubtreeBottomUp(child.path)
-                        } else {
-                            val sz = engine.calculateSize(child.path)
-                            val m = SubtreeMetrics(sz, 0, System.currentTimeMillis())
-                            subtreeCache[child.path] = m
-                            m
+                        val isRestrictedChild = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            PathRouter.isRestrictedAndroidPath(child.path, allowedRoots)
+
+                        val metrics = when {
+                            isRestrictedChild -> scanRestrictedSubtree(child.path)
+                            child.backend == StorageBackend.LOCAL_POSIX ||
+                                child.backend == StorageBackend.SD_CARD ->
+                                scanPosixSubtreeBottomUp(child.path, allowedRoots)
+                            else -> {
+                                val sz = engine.calculateSize(child.path)
+                                SubtreeMetrics(
+                                    totalBytes = sz,
+                                    fileCount = 0,
+                                    includesRestricted = false,
+                                    skippedRestricted = false,
+                                    scannedAtMs = System.currentTimeMillis()
+                                ).also { subtreeCache[child.path] = it }
+                            }
                         }
+
                         workingBytes[child.path] = metrics.totalBytes
                         workingFiles[child.path] = metrics.fileCount
+                        if (metrics.includesRestricted) includedRestrictedFlag.set(true)
+                        if (metrics.skippedRestricted) skippedRestrictedFlag.set(true)
 
                         val now = System.currentTimeMillis()
                         val prev = lastEmitMs.get()
                         if (now - prev >= 110L && lastEmitMs.compareAndSet(prev, now)) {
-                            trySend(buildSnapshot(scanning = true))
+                            trySend(
+                                buildStateFromMaps(
+                                    workingBytes,
+                                    workingFiles,
+                                    includedRestrictedFlag.get(),
+                                    skippedRestrictedFlag.get(),
+                                    scanning = true
+                                )
+                            )
                         }
                     }
                 }
             }.awaitAll()
         }
 
-        val finalState = buildSnapshot(scanning = false)
+        val finalState = buildStateFromMaps(
+            workingBytes,
+            workingFiles,
+            includedRestrictedFlag.get(),
+            skippedRestrictedFlag.get(),
+            scanning = false
+        )
         subtreeCache[normPath] = SubtreeMetrics(
-            totalBytes = finalState.totalBytes,
+            totalBytes = finalState.scannedUserBytes,
             fileCount = finalState.totalFileCount,
+            includesRestricted = finalState.includesRestrictedAndroidDirs,
+            skippedRestricted = finalState.skippedRestrictedAndroidDirs,
             scannedAtMs = System.currentTimeMillis()
         )
         send(finalState)
     }.flowOn(Dispatchers.IO)
 
+    private suspend fun scanRestrictedSubtree(dirPath: String): SubtreeMetrics {
+        val now = System.currentTimeMillis()
+        val norm = PathRouter.normalize(dirPath)
+        return when {
+            engine.shizukuEngine.isReady() -> {
+                val bytes = engine.shizukuEngine.calculateSize(norm)
+                SubtreeMetrics(bytes, 0, includesRestricted = true, skippedRestricted = false, scannedAtMs = now)
+                    .also { subtreeCache[norm] = it }
+            }
+            engine.safEngine.hasGrantCovering(norm) -> {
+                val bytes = engine.safEngine.calculateSize(norm)
+                SubtreeMetrics(bytes, 0, includesRestricted = true, skippedRestricted = false, scannedAtMs = now)
+                    .also { subtreeCache[norm] = it }
+            }
+            else -> {
+                SubtreeMetrics(0L, 0, includesRestricted = false, skippedRestricted = true, scannedAtMs = now)
+                    .also { subtreeCache[norm] = it }
+            }
+        }
+    }
+
     /**
-     * Single-pass NIO bottom-up walk that caches every visited subdirectory's recursive size,
-     * so drilling down into ANY child folder afterwards renders instantaneously!
+     * Single-pass NIO bottom-up walk that caches every visited subdirectory's recursive size.
+     * When encountering /Android/data or /Android/obb on Android 11+, automatically delegates
+     * that subtree to Shizuku (or SAF) instead of silently failing with AccessDeniedException!
      */
-    private suspend fun scanPosixSubtreeBottomUp(rootDirPath: String): SubtreeMetrics {
-        val root = Paths.get(rootDirPath)
+    private suspend fun scanPosixSubtreeBottomUp(
+        rootDirPath: String,
+        allowedRoots: List<String>
+    ): SubtreeMetrics {
+        val normRoot = PathRouter.normalize(rootDirPath)
+        val root = Paths.get(normRoot)
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return SubtreeMetrics(0L, 0, System.currentTimeMillis())
+            return SubtreeMetrics(0L, 0, false, false, System.currentTimeMillis())
         }
 
         val now = System.currentTimeMillis()
         val stack = ArrayDeque<MutableDirAcc>()
         val coroutineCtx = currentCoroutineContext()
+        val restrictedRootsToDelegate = ArrayList<Pair<String, String>>() // (restrictedDirPath, parentDirPath)
 
         try {
             Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
                     coroutineCtx.ensureActive()
                     if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
-                    stack.addLast(MutableDirAcc(dir.toString()))
+                    val dirStr = PathRouter.normalize(dir.toString())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        PathRouter.isAndroidDataOrObbRoot(dirStr, allowedRoots)
+                    ) {
+                        val parentStr = dir.parent?.toString()?.let { PathRouter.normalize(it) }.orEmpty()
+                        restrictedRootsToDelegate.add(dirStr to parentStr)
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    stack.addLast(MutableDirAcc(dirStr))
                     return FileVisitResult.CONTINUE
                 }
 
@@ -491,7 +659,13 @@ class StorageAnalyzer(
                 override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
                     if (stack.isNotEmpty()) {
                         val finished = stack.removeLast()
-                        subtreeCache[finished.path] = SubtreeMetrics(finished.bytes, finished.files, now)
+                        subtreeCache[finished.path] = SubtreeMetrics(
+                            finished.bytes,
+                            finished.files,
+                            includesRestricted = false,
+                            skippedRestricted = false,
+                            scannedAtMs = now
+                        )
                         if (stack.isNotEmpty()) {
                             val parent = stack.last()
                             parent.bytes += finished.bytes
@@ -505,7 +679,30 @@ class StorageAnalyzer(
             // Preserve whatever subtrees finished cleanly
         }
 
-        return subtreeCache[rootDirPath] ?: SubtreeMetrics(0L, 0, now)
+        // Delegate any encountered /Android/data or /Android/obb subtrees to Shizuku/SAF and bubble sums upward!
+        var anyIncluded = false
+        var anySkipped = false
+        var delegatedTotalBytes = 0L
+        for ((restrictedPath, _) in restrictedRootsToDelegate) {
+            coroutineCtx.ensureActive()
+            val sub = scanRestrictedSubtree(restrictedPath)
+            delegatedTotalBytes += sub.totalBytes
+            if (sub.includesRestricted) anyIncluded = true
+            if (sub.skippedRestricted) anySkipped = true
+        }
+
+        if (delegatedTotalBytes > 0L || anyIncluded || anySkipped) {
+            val base = subtreeCache[normRoot] ?: SubtreeMetrics(0L, 0, false, false, now)
+            val updated = base.copy(
+                totalBytes = base.totalBytes + delegatedTotalBytes,
+                includesRestricted = base.includesRestricted || anyIncluded,
+                skippedRestricted = base.skippedRestricted || anySkipped
+            )
+            subtreeCache[normRoot] = updated
+            return updated
+        }
+
+        return subtreeCache[normRoot] ?: SubtreeMetrics(0L, 0, false, false, now)
     }
 
     private class MutableDirAcc(
