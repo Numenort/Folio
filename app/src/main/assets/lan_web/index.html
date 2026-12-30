@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Folio 局域网快传</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --subtle: #eef1f5;
+    --text: #111827;
+    --muted: #6b7280;
+    --border: rgba(17, 24, 39, 0.09);
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --danger: #dc2626;
+    --success: #16a34a;
+    --shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --surface: #171a21;
+      --subtle: #202530;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: rgba(255, 255, 255, 0.09);
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.16);
+      --danger: #f87171;
+      --success: #4ade80;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--success); box-shadow: 0 0 0 4px rgba(22,163,74,.18);
+  }
+  .meta-pill {
+    font-size: 12px; color: var(--muted);
+    background: var(--subtle); padding: 4px 10px; border-radius: 999px;
+  }
+  .spacer { flex: 1; }
+  .search {
+    background: var(--subtle); border: 1px solid var(--border); color: var(--text);
+    border-radius: 10px; padding: 7px 12px; font-size: 13px; width: 220px; outline: none;
+  }
+  .search:focus { border-color: var(--accent); }
+  .container { max-width: 1120px; margin: 18px auto; padding: 0 18px 80px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; box-shadow: var(--shadow); overflow: hidden;
+  }
+  .clip-bar {
+    margin-bottom: 14px; padding: 12px 16px;
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  }
+  .clip-bar input {
+    flex: 1; min-width: 220px; background: var(--subtle); border: 1px solid var(--border);
+    color: var(--text); border-radius: 10px; padding: 8px 12px; font-size: 13px; outline: none;
+  }
+  .toolbar {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .crumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; flex: 1; min-width: 180px; }
+  .crumb {
+    padding: 4px 9px; border-radius: 7px; cursor: pointer; color: var(--muted);
+    background: var(--subtle); border: none; font-size: 13px;
+  }
+  .crumb.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 9px; padding: 7px 12px; font-size: 13px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { background: var(--subtle); }
+  .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
+  .btn-danger { color: var(--danger); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th {
+    text-align: left; padding: 10px 14px; font-size: 12px; color: var(--muted);
+    border-bottom: 1px solid var(--border); font-weight: 600; user-select: none;
+  }
+  td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr:hover td { background: var(--subtle); }
+  tr.selected td { background: var(--accent-soft); }
+  .name-cell { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .badge {
+    width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+    background: var(--subtle); color: var(--accent);
+  }
+  .badge.dir { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+  .file-name { font-weight: 500; word-break: break-all; }
+  .muted { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+  .row-actions button {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 7px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+  }
+  .row-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .empty { text-align: center; padding: 54px 20px; color: var(--muted); }
+  .drop-overlay {
+    position: fixed; inset: 0; z-index: 60; display: none;
+    background: rgba(37, 99, 235, 0.16); backdrop-filter: blur(4px);
+    align-items: center; justify-content: center;
+  }
+  .drop-overlay.show { display: flex; }
+  .drop-box {
+    background: var(--surface); border: 2px dashed var(--accent); border-radius: 20px;
+    padding: 40px 56px; text-align: center; box-shadow: var(--shadow);
+  }
+  .queue {
+    position: fixed; right: 18px; bottom: 18px; width: 340px; max-width: calc(100vw - 36px);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: var(--shadow); z-index: 40; display: none; overflow: hidden;
+  }
+  .queue.show { display: block; }
+  .queue-hdr { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; }
+  .queue-body { max-height: 240px; overflow-y: auto; padding: 8px 14px; font-size: 12.5px; }
+  .q-item { margin-bottom: 10px; }
+  .bar { height: 5px; background: var(--subtle); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .12s; }
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.56);
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    background: var(--surface); border-radius: 16px; border: 1px solid var(--border);
+    max-width: 420px; width: 100%; padding: 24px; box-shadow: var(--shadow);
+  }
+  .preview-modal { max-width: 920px; width: 100%; max-height: 90vh; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .preview-hdr { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+  .preview-body { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; background: #0b0d12; min-height: 360px; }
+  .preview-body img, .preview-body video { max-width: 100%; max-height: 75vh; }
+  .preview-body iframe { width: 100%; height: 75vh; border: none; background: #fff; }
+  .preview-body pre { width: 100%; margin: 0; padding: 16px; color: #e5e7eb; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; white-space: pre-wrap; word-break: break-word; align-self: flex-start; }
+  .pin-input {
+    width: 100%; font-size: 26px; letter-spacing: 12px; text-align: center;
+    padding: 12px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--subtle); color: var(--text); outline: none; margin: 14px 0;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    background: #111827; color: #fff; padding: 9px 16px; border-radius: 10px;
+    font-size: 13px; z-index: 90; opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+  @media (max-width: 700px) {
+    .col-date, .col-size { display: none; }
+    .search { width: 100%; }
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand"><span class="brand-dot"></span><span>Folio 局域网快传</span></div>
+    <span class="meta-pill" id="devicePill">连接中...</span>
+    <span class="meta-pill" id="spacePill"></span>
+    <div class="spacer"></div>
+    <input class="search" id="searchInput" type="search" placeholder="筛选当前目录..." />
+  </div>
+
+  <div class="container">
+    <div class="card clip-bar">
+      <span style="font-size:13px;font-weight:600;white-space:nowrap;">跨设备剪贴板</span>
+      <input id="clipInput" type="text" placeholder="粘贴网址或文本，点右侧发送到手机（支持 Mac / Windows）" />
+      <button class="btn" id="btnCopyClip">复制内容</button>
+      <button class="btn btn-primary" id="btnSendClip">同步到手机</button>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <div class="crumbs" id="crumbs"></div>
+        <button class="btn btn-primary" id="btnUploadFiles">上传文件</button>
+        <button class="btn" id="btnUploadFolder">上传文件夹</button>
+        <button class="btn" id="btnNewFolder">新建文件夹</button>
+        <button class="btn" id="btnZipSelected" style="display:none;">打包下载选中 (ZIP)</button>
+        <button class="btn btn-danger" id="btnTrashSelected" style="display:none;">移入回收站</button>
+        <button class="btn" id="btnRefresh">刷新</button>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;"><input type="checkbox" id="selectAllBox" /></th>
+              <th>名称（支持拖拽文件或整个文件夹到页面任意处上传）</th>
+              <th class="col-size" style="width:110px;">大小</th>
+              <th class="col-date" style="width:165px;">修改时间</th>
+              <th style="width:185px;text-align:right;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="fileTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <input type="file" id="filePicker" multiple hidden />
+  <input type="file" id="folderPicker" webkitdirectory directory multiple hidden />
+
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-box">
+      <div style="font-size:20px;font-weight:700;margin-bottom:6px;">松开鼠标立即上传到手机</div>
+      <div class="muted">支持多文件与整个文件夹（Mac / Windows 通用，流式传输不占内存）</div>
+    </div>
+  </div>
+
+  <div class="queue" id="uploadQueue">
+    <div class="queue-hdr">
+      <span id="queueTitle">上传队列</span>
+      <button class="btn" style="padding:2px 8px;font-size:12px;" id="btnCancelUpload">取消</button>
+    </div>
+    <div class="queue-body" id="queueBody"></div>
+  </div>
+
+  <div class="modal-bg" id="pinModal">
+    <div class="modal">
+      <div style="font-size:18px;font-weight:700;">请输入手机端 4 位 PIN 码</div>
+      <div class="muted" style="margin-top:4px;">为保护局域网隐私，请输入手机 Folio 屏幕显示的 4 位验证码</div>
+      <input class="pin-input" id="pinInput" maxlength="4" inputmode="numeric" placeholder="••••" />
+      <div id="pinErr" style="color:var(--danger);font-size:12.5px;min-height:18px;margin-bottom:8px;"></div>
+      <button class="btn btn-primary" style="width:100%;justify-content:center;padding:10px;" id="btnVerifyPin">连接手机</button>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="previewModal">
+    <div class="modal preview-modal">
+      <div class="preview-hdr">
+        <strong id="previewTitle" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></strong>
+        <a class="btn btn-primary" id="previewDownload" style="text-decoration:none;">下载原文件</a>
+        <button class="btn" id="btnClosePreview">关闭</button>
+      </div>
+      <div class="preview-body" id="previewBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    path: '',
+    rootLabel: '内部存储',
+    readOnly: false,
+    items: [],
+    selected: new Set(),
+    lastCheckedIdx: -1,
+    activeXhr: null,
+    cancelUpload: false
+  };
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  const fmtSize = b => {
+    if (b < 0) return '—';
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+  };
+  const fmtTime = ms => {
+    if (!ms) return '—';
+    const d = new Date(ms);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  let toastTimer;
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+      $('pinModal').classList.add('show');
+      $('pinInput').focus();
+      throw new Error('需要 PIN 授权');
+    }
+    return res;
+  }
+
+  async function init() {
+    try {
+      const res = await fetch('/api/info');
+      const info = await res.json();
+      state.rootLabel = info.sharedRootLabel || '内部存储';
+      state.readOnly = !!info.readOnly;
+      $('devicePill').textContent = `${info.deviceName || 'Android'} · ${state.readOnly ? '只读模式' : '读写模式'}`;
+      if (info.totalBytes > 0) {
+        $('spacePill').textContent = `剩余 ${fmtSize(info.freeBytes)} / ${fmtSize(info.totalBytes)}`;
+      }
+      updateWriteButtons();
+      if (info.pinRequired && !info.authenticated) {
+        $('pinModal').classList.add('show');
+        $('pinInput').focus();
+      } else {
+        if (typeof info.clipboardText === 'string') $('clipInput').value = info.clipboardText;
+        await loadDir('');
+      }
+    } catch (e) {
+      toast('连接手机服务失败，请确认与手机在同一局域网');
+    }
+  }
+
+  function updateWriteButtons() {
+    const hidden = state.readOnly ? 'none' : '';
+    $('btnUploadFiles').style.display = hidden;
+    $('btnUploadFolder').style.display = hidden;
+    $('btnNewFolder').style.display = hidden;
+  }
+
+  async function loadDir(path) {
+    state.path = path || '';
+    state.selected.clear();
+    state.lastCheckedIdx = -1;
+    $('selectAllBox').checked = false;
+    updateSelectionToolbar();
+    try {
+      const res = await api('/api/list?path=' + encodeURIComponent(state.path));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '加载失败');
+      state.items = data.items || [];
+      state.readOnly = !!data.readOnly;
+      updateWriteButtons();
+      renderCrumbs();
+      renderTable();
+    } catch (e) {
+      if (e.message !== '需要 PIN 授权') toast(e.message);
+    }
+  }
+
+  function renderCrumbs() {
+    const wrap = $('crumbs');
+    wrap.innerHTML = '';
+    const segs = state.path ? state.path.split('/').filter(Boolean) : [];
+    const addBtn = (label, target, active) => {
+      const b = document.createElement('button');
+      b.className = 'crumb' + (active ? ' active' : '');
+      b.textContent = label;
+      b.onclick = () => loadDir(target);
+      wrap.appendChild(b);
+    };
+    addBtn(state.rootLabel, '', segs.length === 0);
+    let acc = '';
+    segs.forEach((seg, i) => {
+      acc = acc ? acc + '/' + seg : seg;
+      const sep = document.createElement('span');
+      sep.textContent = '/';
+      sep.className = 'muted';
+      wrap.appendChild(sep);
+      addBtn(seg, acc, i === segs.length - 1);
+    });
+  }
+
+  function getFilteredItems() {
+    const q = $('searchInput').value.trim().toLowerCase();
+    if (!q) return state.items;
+    return state.items.filter(it => it.name.toLowerCase().includes(q));
+  }
+
+  function renderTable() {
+    const tbody = $('fileTbody');
+    const list = getFilteredItems();
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">当前目录为空，可直接拖拽电脑文件或文件夹到此处上传</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = list.map((it, idx) => {
+      const checked = state.selected.has(it.path);
+      const badgeText = it.isDir ? 'DIR' : (it.ext || 'FILE').slice(0, 4).toUpperCase();
+      const canPreview = !it.isDir && (it.mime.startsWith('image/') || it.mime.startsWith('video/') || it.mime.startsWith('audio/') || it.mime === 'application/pdf' || it.mime.startsWith('text/') || it.mime === 'application/json');
+      return `<tr class="${checked ? 'selected' : ''}" data-idx="${idx}">
+        <td><input type="checkbox" class="row-cb" data-idx="${idx}" ${checked ? 'checked' : ''} /></td>
+        <td>
+          <div class="name-cell" data-open="${idx}">
+            <span class="badge ${it.isDir ? 'dir' : ''}">${esc(badgeText)}</span>
+            <span class="file-name">${esc(it.name)}</span>
+          </div>
+        </td>
+        <td class="col-size muted">${fmtSize(it.size)}</td>
+        <td class="col-date muted">${fmtTime(it.mtime)}</td>
+        <td>
+          <div class="row-actions">
+            ${canPreview ? `<button data-act="preview" data-idx="${idx}">预览</button>` : ''}
+            <button data-act="download" data-idx="${idx}">${it.isDir ? '打包下载' : '下载'}</button>
+            ${!state.readOnly ? `<button data-act="rename" data-idx="${idx}">改名</button>` : ''}
+            ${!state.readOnly ? `<button data-act="trash" data-idx="${idx}" style="color:var(--danger);">删</button>` : ''}
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('.row-cb').forEach(cb => {
+      cb.addEventListener('click', e => {
+        const idx = Number(cb.dataset.idx);
+        const item = list[idx];
+        if (e.shiftKey && state.lastCheckedIdx >= 0) {
+          const [a, b] = [Math.min(state.lastCheckedIdx, idx), Math.max(state.lastCheckedIdx, idx)];
+          for (let i = a; i <= b; i++) state.selected.add(list[i].path);
+        } else {
+          if (cb.checked) state.selected.add(item.path);
+          else state.selected.delete(item.path);
+        }
+        state.lastCheckedIdx = idx;
+        updateSelectionToolbar();
+        renderTable();
+      });
+    });
+
+    tbody.querySelectorAll('[data-open]').forEach(el => {
+      el.addEventListener('click', () => {
+        const item = list[Number(el.dataset.open)];
+        if (item.isDir) loadDir(item.path);
+        else openPreview(item);
+      });
+    });
+
+    tbody.querySelectorAll('[data-act]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = list[Number(btn.dataset.idx)];
+        const act = btn.dataset.act;
+        if (act === 'preview') openPreview(item);
+        else if (act === 'download') {
+          if (item.isDir) downloadZip([item.path]);
+          else triggerDownload('/api/download?path=' + encodeURIComponent(item.path));
+        } else if (act === 'rename') renameItem(item);
+        else if (act === 'trash') trashItems([item.path]);
+      });
+    });
+  }
+
+  function updateSelectionToolbar() {
+    const n = state.selected.size;
+    $('btnZipSelected').style.display = n > 0 ? '' : 'none';
+    $('btnZipSelected').textContent = `打包下载选中 (${n})`;
+    $('btnTrashSelected').style.display = (n > 0 && !state.readOnly) ? '' : 'none';
+  }
+
+  function triggerDownload(url) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function downloadZip(paths) {
+    toast('正在流式打包下载（不占用手机空间）...');
+    try {
+      const res = await api('/api/download-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths })
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || '打包失败');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = paths.length === 1 ? paths[0].split('/').pop() + '.zip' : `Folio_${paths.length}项.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function openPreview(item) {
+    const url = '/api/download?inline=1&path=' + encodeURIComponent(item.path);
+    const dlUrl = '/api/download?path=' + encodeURIComponent(item.path);
+    $('previewTitle').textContent = `${item.name} (${fmtSize(item.size)})`;
+    $('previewDownload').href = dlUrl;
+    const body = $('previewBody');
+    body.innerHTML = '<div class="muted" style="padding:30px;">加载预览中...</div>';
+    $('previewModal').classList.add('show');
+
+    if (item.mime.startsWith('image/')) {
+      body.innerHTML = `<img src="${url}" alt="${esc(item.name)}" />`;
+    } else if (item.mime.startsWith('video/')) {
+      body.innerHTML = `<video src="${url}" controls autoplay></video>`;
+    } else if (item.mime.startsWith('audio/')) {
+      body.innerHTML = `<audio src="${url}" controls autoplay style="width:80%;"></audio>`;
+    } else if (item.mime === 'application/pdf') {
+      body.innerHTML = `<iframe src="${url}"></iframe>`;
+    } else if (item.mime.startsWith('text/') || item.mime === 'application/json') {
+      try {
+        const res = await api(url);
+        const text = await res.text();
+        body.innerHTML = `<pre>${esc(text.slice(0, 300000))}</pre>`;
+      } catch {
+        body.innerHTML = '<div class="muted">无法预览文本，请点击右上角下载</div>';
+      }
+    } else {
+      body.innerHTML = '<div class="muted" style="padding:30px;">此格式不支持浏览器直接预览，请点击右上角「下载原文件」</div>';
+    }
+  }
+
+  async function renameItem(item) {
+    const next = prompt('请输入新名称：', item.name);
+    if (!next || next.trim() === item.name) return;
+    try {
+      const res = await api('/api/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: item.path, newName: next.trim() })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || '重命名失败');
+      toast('已重命名');
+      loadDir(state.path);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function trashItems(paths) {
+    if (!confirm(`确定将所选的 ${paths.length} 项移入手机回收站吗？（可在手机 Folio 回收站随时恢复）`)) return;
+    try {
+      const res = await api('/api/trash', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || '移入回收站失败');
+      toast(`已移入回收站 (${d.trashed} 项)`);
+      loadDir(state.path);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function uploadEntries(entries) {
+    if (state.readOnly) { toast('手机端当前处于只读模式，无法上传'); return; }
+    if (!entries.length) return;
+    state.cancelUpload = false;
+    const qBox = $('uploadQueue');
+    const qBody = $('queueBody');
+    qBox.classList.add('show');
+    qBody.innerHTML = '';
+
+    let done = 0;
+    for (const entry of entries) {
+      if (state.cancelUpload) break;
+      const relPath = (entry.relPath || entry.file.webkitRelativePath || entry.file.name).replace(/\\/g, '/');
+      $('queueTitle').textContent = `正在上传 (${done + 1}/${entries.length})`;
+      const row = document.createElement('div');
+      row.className = 'q-item';
+      row.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px;">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(relPath)}</span>
+        <span class="muted q-stat">0%</span>
+      </div><div class="bar"><div style="width:0%"></div></div>`;
+      qBody.prepend(row);
+      const statEl = row.querySelector('.q-stat');
+      const fillEl = row.querySelector('.bar > div');
+
+      try {
+        await uploadSingleRaw(entry.file, relPath, (pct, speedStr) => {
+          statEl.textContent = `${pct}% · ${speedStr}`;
+          fillEl.style.width = pct + '%';
+        });
+        statEl.textContent = '已完成';
+        fillEl.style.width = '100%';
+        fillEl.style.background = 'var(--success)';
+        done++;
+      } catch (e) {
+        statEl.textContent = state.cancelUpload ? '已取消' : '失败';
+        fillEl.style.background = 'var(--danger)';
+      }
+    }
+    state.activeXhr = null;
+    $('queueTitle').textContent = state.cancelUpload ? '上传已取消' : `全部完成 (${done}/${entries.length})`;
+    toast(state.cancelUpload ? '已取消剩余上传' : `已上传 ${done} 个文件到手机`);
+    loadDir(state.path);
+    setTimeout(() => { if (!state.activeXhr) qBox.classList.remove('show'); }, 3500);
+  }
+
+  function uploadSingleRaw(file, relPath, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      state.activeXhr = xhr;
+      const startTime = Date.now();
+      xhr.open('POST', `/api/upload?dir=${encodeURIComponent(state.path)}&relPath=${encodeURIComponent(relPath)}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable && e.total > 0) {
+          const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
+          const sec = Math.max(0.1, (Date.now() - startTime) / 1000);
+          onProgress(pct, fmtSize(e.loaded / sec) + '/s');
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status === 401) { $('pinModal').classList.add('show'); reject(new Error('PIN')); return; }
+        if (xhr.status >= 200 && xhr.status < 300) resolve();
+        else reject(new Error('HTTP ' + xhr.status));
+      };
+      xhr.onerror = () => reject(new Error('网络错误'));
+      xhr.onabort = () => reject(new Error('已取消'));
+      xhr.send(file);
+    });
+  }
+
+  // Recursive drag-and-drop directory reader (works on macOS Safari/Chrome & Windows Edge/Chrome/Firefox)
+  async function readEntryTree(entry, prefix = '') {
+    if (entry.isFile) {
+      return new Promise(res => entry.file(f => res([{ file: f, relPath: prefix + f.name }]), () => res([])));
+    }
+    if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const out = [];
+      const readBatch = () => new Promise(res => reader.readEntries(res, () => res([])));
+      while (true) {
+        const batch = await readBatch();
+        if (!batch.length) break;
+        for (const child of batch) {
+          const sub = await readEntryTree(child, prefix + entry.name + '/');
+          out.push(...sub);
+        }
+      }
+      return out;
+    }
+    return [];
+  }
+
+  // Events
+  $('searchInput').oninput = renderTable;
+  $('btnRefresh').onclick = () => loadDir(state.path);
+  $('btnUploadFiles').onclick = () => { $('filePicker').value = ''; $('filePicker').click(); };
+  $('btnUploadFolder').onclick = () => { $('folderPicker').value = ''; $('folderPicker').click(); };
+  $('filePicker').onchange = e => uploadEntries([...e.target.files].map(f => ({ file: f, relPath: f.name })));
+  $('folderPicker').onchange = e => uploadEntries([...e.target.files].map(f => ({ file: f, relPath: f.webkitRelativePath || f.name })));
+  $('btnCancelUpload').onclick = () => { state.cancelUpload = true; if (state.activeXhr) state.activeXhr.abort(); };
+
+  $('btnNewFolder').onclick = async () => {
+    const name = prompt('新建文件夹名称：');
+    if (!name || !name.trim()) return;
+    try {
+      const res = await api('/api/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir: state.path, name: name.trim() })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || '创建失败');
+      toast('已创建文件夹 ' + name.trim());
+      loadDir(state.path);
+    } catch (e) { toast(e.message); }
+  };
+
+  $('btnZipSelected').onclick = () => downloadZip([...state.selected]);
+  $('btnTrashSelected').onclick = () => trashItems([...state.selected]);
+
+  $('selectAllBox').onchange = e => {
+    const list = getFilteredItems();
+    if (e.target.checked) list.forEach(it => state.selected.add(it.path));
+    else state.selected.clear();
+    updateSelectionToolbar();
+    renderTable();
+  };
+
+  $('btnSendClip').onclick = async () => {
+    try {
+      const res = await api('/api/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: $('clipInput').value })
+      });
+      if (!res.ok) throw new Error('同步失败');
+      toast('已同步到手机剪贴板');
+    } catch (e) { toast(e.message); }
+  };
+  $('btnCopyClip').onclick = async () => {
+    try {
+      const res = await api('/api/clipboard');
+      const d = await res.json();
+      $('clipInput').value = d.text || '';
+      if (navigator.clipboard && d.text) await navigator.clipboard.writeText(d.text);
+      toast(d.text ? '已拉取并复制手机剪贴板' : '手机端剪贴板为空');
+    } catch (e) { toast('已拉取内容到输入框'); }
+  };
+
+  async function submitPin() {
+    const pin = $('pinInput').value.trim();
+    if (pin.length !== 4) { $('pinErr').textContent = '请输入 4 位数字'; return; }
+    $('pinErr').textContent = '';
+    const res = await fetch('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin })
+    });
+    if (res.ok) {
+      $('pinModal').classList.remove('show');
+      $('pinInput').value = '';
+      init();
+    } else {
+      const d = await res.json().catch(() => ({}));
+      $('pinErr').textContent = d.error || 'PIN 码错误';
+    }
+  }
+  $('btnVerifyPin').onclick = submitPin;
+  $('pinInput').addEventListener('keydown', e => { if (e.key === 'Enter') submitPin(); });
+
+  $('btnClosePreview').onclick = () => { $('previewModal').classList.remove('show'); $('previewBody').innerHTML = ''; };
+  $('previewModal').addEventListener('click', e => { if (e.target === $('previewModal')) $('btnClosePreview').click(); });
+
+  let dragDepth = 0;
+  window.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('dropOverlay').classList.add('show'); });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('dropOverlay').classList.remove('show'); });
+  window.addEventListener('drop', async e => {
+    e.preventDefault();
+    dragDepth = 0;
+    $('dropOverlay').classList.remove('show');
+    const dtItems = e.dataTransfer?.items;
+    const collected = [];
+    if (dtItems && dtItems.length && dtItems[0].webkitGetAsEntry) {
+      for (const it of dtItems) {
+        const entry = it.webkitGetAsEntry();
+        if (entry) collected.push(...await readEntryTree(entry));
+      }
+    } else if (e.dataTransfer?.files?.length) {
+      for (const f of e.dataTransfer.files) collected.push({ file: f, relPath: f.name });
+    }
+    uploadEntries(collected);
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

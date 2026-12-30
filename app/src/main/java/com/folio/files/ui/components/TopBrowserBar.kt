@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
@@ -73,7 +74,10 @@ fun TopBrowserBar(
     showTabStrip: Boolean,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
+    isTrashMode: Boolean = false,
+    isLanServerRunning: Boolean = false,
     onOpenDrawer: () -> Unit,
+    onOpenLanTransfer: () -> Unit = {},
     onBreadcrumbClick: (String) -> Unit,
     onBreadcrumbLongClick: () -> Unit,
     onToggleSearch: (Boolean) -> Unit,
@@ -122,28 +126,45 @@ fun TopBrowserBar(
                 }
 
                 // Active folder title + count
+                val isSpecialView = isRecentsMode || isTrashMode
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .combinedClickable(
-                            onClick = { if (!isRecentsMode) onBreadcrumbLongClick() },
-                            onLongClick = { if (!isRecentsMode) onBreadcrumbLongClick() }
+                            onClick = { if (!isSpecialView) onBreadcrumbLongClick() },
+                            onLongClick = { if (!isSpecialView) onBreadcrumbLongClick() }
                         )
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (isRecentsMode) "最近文件" else (breadcrumbs.lastOrNull()?.label ?: "Folio"),
+                        text = when {
+                            isTrashMode -> "本地回收站"
+                            isRecentsMode -> "最近文件"
+                            else -> breadcrumbs.lastOrNull()?.label ?: "Folio"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isRecentsMode) "按修改时间排序 · $itemCount 项" else "$itemCount 项",
+                        text = when {
+                            isTrashMode -> "保留 30 天 · $itemCount 项"
+                            isRecentsMode -> "按修改时间排序 · $itemCount 项"
+                            else -> "$itemCount 项"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textMuted,
                         maxLines = 1
+                    )
+                }
+
+                IconButton(onClick = onOpenLanTransfer) {
+                    Icon(
+                        imageVector = Icons.Rounded.Devices,
+                        contentDescription = "局域网快传",
+                        tint = if (isLanServerRunning) palette.success else palette.textPrimary
                     )
                 }
 
@@ -200,7 +221,7 @@ fun TopBrowserBar(
             }
 
             // Desktop-style horizontal Breadcrumb Bar
-            if (!isRecentsMode) {
+            if (!isRecentsMode && !isTrashMode) {
                 BreadcrumbStrip(
                     breadcrumbs = breadcrumbs,
                     onSegmentClick = onBreadcrumbClick,

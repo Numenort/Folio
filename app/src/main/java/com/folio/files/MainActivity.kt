@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.folio.files.engine.TrashedItem
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
 import com.folio.files.ui.components.AnalyticsSubTab
@@ -48,6 +49,7 @@ import com.folio.files.ui.components.DuplicateFilesView
 import com.folio.files.ui.components.FileInspectorSheet
 import com.folio.files.ui.components.FileListContent
 import com.folio.files.ui.components.ItemContextMenuSheet
+import com.folio.files.ui.components.LanTransferOverlay
 import com.folio.files.ui.components.LargeFilesView
 import com.folio.files.ui.components.PathJumpDialog
 import com.folio.files.ui.components.QuickLookOverlay
@@ -58,6 +60,7 @@ import com.folio.files.ui.components.SortAndViewBottomSheet
 import com.folio.files.ui.components.StorageDonutView
 import com.folio.files.ui.components.TextInputDialog
 import com.folio.files.ui.components.TopBrowserBar
+import com.folio.files.ui.components.TrashScreen
 import com.folio.files.ui.components.ZipBrowserOverlay
 import com.folio.files.ui.theme.FolioTheme
 import com.folio.files.ui.viewmodel.FileBrowserViewModel
@@ -184,6 +187,8 @@ private fun FolioBrowserScreen(
     var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
     var renameTarget by remember { mutableStateOf<FileNode?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var trashPermanentTargets by remember { mutableStateOf<List<TrashedItem>?>(null) }
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var compressTargets by remember { mutableStateOf<List<FileNode>?>(null) }
 
     LaunchedEffect(Unit) {
@@ -201,10 +206,12 @@ private fun FolioBrowserScreen(
 
     val canHandleBack = drawerState.isOpen ||
         state.previewState !is PreviewModalState.None ||
+        state.showLanTransferOverlay ||
         state.zipBrowserState != null ||
         state.inspectorState != null ||
         state.isSelectionMode ||
         state.isSearchActive ||
+        state.isTrashMode ||
         state.isRecentsMode ||
         state.isUsageChartMode ||
         (state.activeTab?.backStack?.isNotEmpty() == true) ||
@@ -220,7 +227,9 @@ private fun FolioBrowserScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = state.previewState is PreviewModalState.None && state.zipBrowserState == null,
+        gesturesEnabled = state.previewState is PreviewModalState.None &&
+            state.zipBrowserState == null &&
+            !state.showLanTransferOverlay,
         drawerContent = {
             SidebarDrawer(
                 currentPath = state.currentPath,
@@ -231,6 +240,9 @@ private fun FolioBrowserScreen(
                 themeMode = state.themeMode,
                 isUsageChartMode = state.isUsageChartMode,
                 isRecentsMode = state.isRecentsMode,
+                isTrashMode = state.isTrashMode,
+                trashSummary = state.trashSummary,
+                isLanServerRunning = state.lanServerState.isRunning,
                 currentRefreshRateHz = currentRefreshRateHz,
                 maxRefreshRateHz = maxRefreshRateHz,
                 onNavigate = { target ->
@@ -240,6 +252,14 @@ private fun FolioBrowserScreen(
                 },
                 onOpenRecents = {
                     viewModel.setRecentsMode(true)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenTrash = {
+                    viewModel.setTrashMode(true)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenLanTransfer = {
+                    viewModel.setLanTransferVisible(true)
                     scope.launch { drawerState.close() }
                 },
                 onOpenStorageAnalyzer = { rootPath ->
@@ -262,12 +282,19 @@ private fun FolioBrowserScreen(
                         searchQuery = state.searchQuery,
                         isDeepSearch = state.isDeepSearch,
                         isSearchingDeep = state.isSearchingDeep,
-                        itemCount = if (state.isRecentsMode) state.recentFiles.size else state.items.size,
+                        itemCount = when {
+                            state.isTrashMode -> state.trashedItems.size
+                            state.isRecentsMode -> state.recentFiles.size
+                            else -> state.items.size
+                        },
                         transferTask = state.transferTask,
                         showTabStrip = showTabStrip,
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
+                        isTrashMode = state.isTrashMode,
+                        isLanServerRunning = state.lanServerState.isRunning,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
                         onBreadcrumbClick = { path ->
                             viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
                             viewModel.navigateTo(path)
@@ -312,7 +339,16 @@ private fun FolioBrowserScreen(
                         else -> 88
                     }
 
-                    if (state.isRecentsMode) {
+                    if (state.isTrashMode) {
+                        TrashScreen(
+                            items = state.trashedItems,
+                            isLoading = state.isLoadingTrash,
+                            onRefresh = viewModel::loadTrashItems,
+                            onRestoreItems = viewModel::restoreTrashItems,
+                            onRequestPermanentDelete = { targets -> trashPermanentTargets = targets },
+                            onRequestEmptyTrash = { showEmptyTrashConfirm = true }
+                        )
+                    } else if (state.isRecentsMode) {
                         RecentsFilesView(
                             files = state.recentFiles,
                             isLoading = state.isLoadingRecents,
@@ -374,6 +410,9 @@ private fun FolioBrowserScreen(
                         val stableOnToggleSelect = remember(viewModel) {
                             { node: FileNode -> viewModel.toggleSelect(node.path) }
                         }
+                        val stableOnItemLongClick = remember(viewModel) {
+                            { node: FileNode -> viewModel.onItemLongClick(node) }
+                        }
                         val stableOnMenuClick = remember {
                             { node: FileNode -> contextMenuNode = node }
                         }
@@ -395,7 +434,7 @@ private fun FolioBrowserScreen(
                             bottomPaddingDp = bottomSpace,
                             onRefresh = stableOnRefresh,
                             onItemClick = stableOnItemClick,
-                            onItemLongClick = stableOnToggleSelect,
+                            onItemLongClick = stableOnItemLongClick,
                             onIconClick = stableOnToggleSelect,
                             onItemMenuClick = stableOnMenuClick,
                             onRequestAllFilesPermission = onRequestAllFilesPermission,
@@ -408,6 +447,9 @@ private fun FolioBrowserScreen(
                     SelectionActionDock(
                         selectedCount = state.selectedPaths.size,
                         canRenameSingle = state.selectedPaths.size == 1,
+                        isRangePickMode = state.isRangePickMode,
+                        onRangeSelect = viewModel::triggerRangeSelectButton,
+                        onInvertSelection = viewModel::invertSelection,
                         onSelectAll = viewModel::selectAll,
                         onClearSelection = viewModel::clearSelection,
                         onCopy = viewModel::copySelected,
@@ -425,6 +467,7 @@ private fun FolioBrowserScreen(
                         visible = !state.isSelectionMode &&
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
+                            !state.isTrashMode &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onPaste = viewModel::pasteIntoCurrentDir,
                         onClear = viewModel::clearClipboard,
@@ -435,6 +478,7 @@ private fun FolioBrowserScreen(
                         visible = !state.isSelectionMode &&
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
+                            !state.isTrashMode &&
                             state.clipboard == null &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onClick = { showCreateMenu = true },
@@ -442,6 +486,28 @@ private fun FolioBrowserScreen(
                     )
                 }
             }
+
+            // LAN Web Transfer (Android <-> Mac / Windows) Control Panel
+            val primaryRootPath = state.volumes.firstOrNull { it.isPrimary }?.rootPath ?: "/storage/emulated/0"
+            LanTransferOverlay(
+                visible = state.showLanTransferOverlay,
+                serverState = state.lanServerState,
+                currentFolderPath = state.currentPath,
+                currentFolderLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
+                primaryRootPath = primaryRootPath,
+                canShareCurrentFolder = !state.isCurrentPathRestricted &&
+                    state.accessState == DirectoryAccessState.ACCESSIBLE,
+                onClose = { viewModel.setLanTransferVisible(false) },
+                onStartServer = viewModel::startLanTransfer,
+                onStopServer = viewModel::stopLanTransfer,
+                onRefreshIp = viewModel::refreshLanAddresses,
+                onSwitchScope = viewModel::switchLanScope,
+                onTogglePin = viewModel::setLanPinEnabled,
+                onRegeneratePin = viewModel::regenerateLanPin,
+                onToggleReadOnly = viewModel::setLanReadOnly,
+                onSendClipboard = viewModel::setLanClipboard,
+                onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
 
             // Zero-residue ZIP Archive Browser overlay (under QuickLook so in-ZIP images/text/PDF preview on top)
             ZipBrowserOverlay(
@@ -597,13 +663,41 @@ private fun FolioBrowserScreen(
 
     deleteTargets?.let { targets ->
         if (targets.isNotEmpty()) {
+            val canTrash = viewModel.canMoveAllToTrash(targets)
             DeleteConfirmDialog(
                 count = targets.size,
                 firstName = targets.first().name,
-                onConfirm = { viewModel.deleteNodes(targets) },
+                canMoveToTrash = canTrash,
+                onMoveToTrash = if (canTrash) {
+                    { viewModel.moveNodesToTrash(targets) }
+                } else null,
+                onConfirmPermanent = { viewModel.deleteNodes(targets) },
                 onDismiss = { deleteTargets = null }
             )
         }
+    }
+
+    trashPermanentTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            DeleteConfirmDialog(
+                count = targets.size,
+                firstName = targets.first().originalName,
+                canMoveToTrash = false,
+                onConfirmPermanent = { viewModel.permanentlyDeleteTrashItems(targets) },
+                onDismiss = { trashPermanentTargets = null }
+            )
+        }
+    }
+
+    if (showEmptyTrashConfirm && state.trashedItems.isNotEmpty()) {
+        DeleteConfirmDialog(
+            count = state.trashedItems.size,
+            firstName = state.trashedItems.first().originalName,
+            canMoveToTrash = false,
+            titleOverride = "清空本地回收站",
+            onConfirmPermanent = { viewModel.emptyTrash() },
+            onDismiss = { showEmptyTrashConfirm = false }
+        )
     }
 
     state.inspectorState?.let { inspector ->

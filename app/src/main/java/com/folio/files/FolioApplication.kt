@@ -15,6 +15,7 @@ import com.folio.files.engine.ShizukuController
 import com.folio.files.engine.ShizukuEngine
 import com.folio.files.engine.StorageAnalyzer
 import com.folio.files.engine.UnifiedFileEngine
+import com.folio.files.lan.LanTransferController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 
@@ -41,6 +42,10 @@ class FolioApplication : Application(), ImageLoaderFactory {
 
     val transferManager: FileTransferManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         FileTransferManager(this, fileEngine)
+    }
+
+    val lanTransferController: LanTransferController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LanTransferController(this) { storageRepository.getAllowedRootPaths() }
     }
 
     override fun onCreate() {

@@ -192,6 +192,9 @@ object StorageInsightsEngine {
                     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
                         ctx.ensureActive()
                         if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
+                        if (dir.fileName?.toString() == TrashManager.TRASH_DIR_NAME) {
+                            return FileVisitResult.SKIP_SUBTREE
+                        }
                         return FileVisitResult.CONTINUE
                     }
 

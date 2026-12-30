@@ -1,0 +1,1111 @@
+package com.folio.files.lan
+
+import androidx.compose.runtime.Immutable
+import com.folio.files.engine.NaturalSortComparator
+import com.folio.files.engine.PathRouter
+import com.folio.files.engine.TrashManager
+import com.folio.files.model.FileNode
+import com.folio.files.model.StorageBackend
+import com.folio.files.util.SimpleJson
+import com.folio.files.util.SimpleJson.str
+import com.folio.files.util.SimpleJson.strList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+enum class LanTransferDirection {
+    UPLOAD,
+    DOWNLOAD,
+    ACTION
+}
+
+@Immutable
+data class LanTransferLogEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val direction: LanTransferDirection,
+    val title: String,
+    val detail: String,
+    val clientIp: String
+)
+
+@Immutable
+data class LanServerState(
+    val isRunning: Boolean = false,
+    val port: Int = 8899,
+    val urls: List<String> = emptyList(),
+    val sharedRootPath: String = "",
+    val sharedRootLabel: String = "内部存储",
+    val pinEnabled: Boolean = true,
+    val pinCode: String = "",
+    val readOnly: Boolean = false,
+    val activeTransfers: Int = 0,
+    val bytesSent: Long = 0L,
+    val bytesReceived: Long = 0L,
+    val clipboardText: String = "",
+    val recentLogs: List<LanTransferLogEntry> = emptyList(),
+    val error: String? = null
+)
+
+/**
+ * Pure-JDK, zero-dependency embedded HTTP/1.1 LAN file-transfer server compatible with
+ * macOS (Safari / Chrome / Edge) and Windows (Edge / Chrome / Firefox).
+ *
+ * Highlights:
+ * - Constant ~256 KB memory streaming uploads (supports multi-GB files & whole folders)
+ * - HTTP Range (206 Partial Content) resumable downloads & inline media playback
+ * - RFC 5987 UTF-8 Content-Disposition (no garbled Chinese filenames on Windows/macOS)
+ * - On-the-fly chunked streaming ZIP batch downloads (ZERO temp disk space on phone!)
+ * - Optional 4-digit PIN + HttpOnly session cookie + strict canonical path jailing
+ * - Bidirectional Phone <-> Mac/Windows quick clipboard sync
+ */
+class LanWebServer(
+    private val deviceName: String,
+    private val webHtmlProvider: () -> ByteArray,
+    private val allowedTrashRootsProvider: () -> List<String>,
+    private val onFilesChanged: (String) -> Unit = {}
+) {
+    private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
+    val state: StateFlow<LanServerState> = _state.asStateFlow()
+
+    private val running = AtomicBoolean(false)
+    private val activeTransfers = AtomicInteger(0)
+    private val bytesSent = AtomicLong(0L)
+    private val bytesReceived = AtomicLong(0L)
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var acceptThread: Thread? = null
+
+    @Volatile
+    private var workerPool: ExecutorService? = null
+
+    @Volatile
+    private var sessionToken: String = UUID.randomUUID().toString().replace("-", "")
+
+    @Volatile
+    private var rootDir: File = File("/storage/emulated/0")
+
+    fun start(
+        sharedRootPath: String,
+        sharedRootLabel: String,
+        pinEnabled: Boolean = _state.value.pinEnabled,
+        readOnly: Boolean = _state.value.readOnly,
+        bindHost: String? = null,
+        preferredPort: Int = 8899
+    ): Result<LanServerState> {
+        if (running.get()) {
+            updateSettings(sharedRootPath, sharedRootLabel, pinEnabled, readOnly)
+            return Result.success(_state.value)
+        }
+        return runCatching {
+            val targetRoot = File(PathRouter.normalize(sharedRootPath))
+            require(targetRoot.exists() && targetRoot.isDirectory) { "共享目录不存在或不可访问" }
+            rootDir = targetRoot.canonicalFile
+            sessionToken = UUID.randomUUID().toString().replace("-", "")
+            val pin = _state.value.pinCode.ifBlank { generatePin() }
+
+            val ss = bindServerSocket(bindHost, preferredPort)
+            serverSocket = ss
+            running.set(true)
+            bytesSent.set(0L)
+            bytesReceived.set(0L)
+            activeTransfers.set(0)
+
+            val actualPort = ss.localPort
+            val ips = if (bindHost != null && bindHost != "0.0.0.0") {
+                listOf(bindHost)
+            } else {
+                LanNetworkUtils.discoverLanIpv4Addresses()
+            }
+            val urls = ips.map { "http://$it:$actualPort" }
+
+            val pool = Executors.newCachedThreadPool { r ->
+                Thread(r, "FolioLanWorker").apply { isDaemon = true }
+            }
+            workerPool = pool
+
+            val thread = Thread({ acceptLoop(ss, pool) }, "FolioLanAccept").apply {
+                isDaemon = true
+                start()
+            }
+            acceptThread = thread
+
+            val newState = _state.value.copy(
+                isRunning = true,
+                port = actualPort,
+                urls = urls,
+                sharedRootPath = rootDir.absolutePath,
+                sharedRootLabel = sharedRootLabel,
+                pinEnabled = pinEnabled,
+                pinCode = pin,
+                readOnly = readOnly,
+                activeTransfers = 0,
+                bytesSent = 0L,
+                bytesReceived = 0L,
+                error = if (urls.isEmpty()) "未检测到局域网 Wi-Fi 或热点 IP，请连接 Wi-Fi 后刷新" else null
+            )
+            _state.value = newState
+            newState
+        }.onFailure { err ->
+            stop()
+            _state.update { it.copy(isRunning = false, error = err.message ?: "启动局域网快传失败") }
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { workerPool?.shutdownNow() }
+        workerPool = null
+        acceptThread = null
+        sessionToken = UUID.randomUUID().toString().replace("-", "")
+        _state.update {
+            it.copy(
+                isRunning = false,
+                activeTransfers = 0,
+                error = null
+            )
+        }
+    }
+
+    fun refreshAddresses() {
+        if (!running.get()) return
+        val port = serverSocket?.localPort ?: _state.value.port
+        val ips = LanNetworkUtils.discoverLanIpv4Addresses()
+        _state.update {
+            it.copy(
+                urls = ips.map { ip -> "http://$ip:$port" },
+                error = if (ips.isEmpty()) "未检测到局域网 Wi-Fi 或热点 IP，请连接同一 Wi-Fi 或开启热点" else null
+            )
+        }
+    }
+
+    fun updateSettings(
+        sharedRootPath: String? = null,
+        sharedRootLabel: String? = null,
+        pinEnabled: Boolean? = null,
+        readOnly: Boolean? = null
+    ) {
+        if (sharedRootPath != null) {
+            val f = File(PathRouter.normalize(sharedRootPath))
+            if (f.exists() && f.isDirectory) {
+                rootDir = f.canonicalFile
+            }
+        }
+        _state.update { cur ->
+            cur.copy(
+                sharedRootPath = sharedRootPath?.let { rootDir.absolutePath } ?: cur.sharedRootPath,
+                sharedRootLabel = sharedRootLabel ?: cur.sharedRootLabel,
+                pinEnabled = pinEnabled ?: cur.pinEnabled,
+                readOnly = readOnly ?: cur.readOnly
+            )
+        }
+    }
+
+    fun regeneratePin(): String {
+        val next = generatePin()
+        sessionToken = UUID.randomUUID().toString().replace("-", "")
+        _state.update { it.copy(pinCode = next) }
+        return next
+    }
+
+    fun setClipboardText(text: String) {
+        _state.update { it.copy(clipboardText = text) }
+    }
+
+    private fun bindServerSocket(bindHost: String?, preferredPort: Int): ServerSocket {
+        val bindAddr = bindHost?.let { InetAddress.getByName(it) }
+        if (preferredPort == 0) {
+            return ServerSocket(0, 64, bindAddr).apply { reuseAddress = true }
+        }
+        for (p in preferredPort..(preferredPort + 20)) {
+            try {
+                return ServerSocket(p, 64, bindAddr).apply { reuseAddress = true }
+            } catch (_: IOException) {
+                // Try next port
+            }
+        }
+        return ServerSocket(0, 64, bindAddr).apply { reuseAddress = true }
+    }
+
+    private fun acceptLoop(ss: ServerSocket, pool: ExecutorService) {
+        while (running.get() && !ss.isClosed) {
+            try {
+                val client = ss.accept()
+                pool.execute { handleClient(client) }
+            } catch (_: SocketException) {
+                break
+            } catch (_: IOException) {
+                if (!running.get()) break
+            }
+        }
+    }
+
+    private fun handleClient(socket: Socket) {
+        val clientIp = socket.inetAddress?.hostAddress ?: "unknown"
+        try {
+            socket.tcpNoDelay = true
+            socket.soTimeout = 30_000
+            val input = BufferedInputStream(socket.getInputStream(), 256 * 1024)
+            val output = BufferedOutputStream(socket.getOutputStream(), 256 * 1024)
+
+            val requestLine = readAsciiLine(input) ?: return
+            val parts = requestLine.split(' ')
+            if (parts.size < 2) {
+                sendJson(output, 400, "Bad Request", mapOf("error" to "无效请求"))
+                return
+            }
+            val method = parts[0].uppercase()
+            val rawTarget = parts[1]
+            val qIdx = rawTarget.indexOf('?')
+            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+            val queryStr = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else null
+            val query = LanNetworkUtils.parseQueryParams(queryStr)
+
+            val headers = LinkedHashMap<String, String>()
+            while (true) {
+                val line = readAsciiLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                output.flush()
+            }
+
+            if (method == "OPTIONS") {
+                sendEmpty(output, 204, "No Content")
+                return
+            }
+
+            // Public routes
+            when {
+                (method == "GET" || method == "HEAD") && (path == "/" || path == "/index.html") -> {
+                    val html = webHtmlProvider()
+                    sendBytes(output, 200, "OK", "text/html; charset=utf-8", html, headOnly = method == "HEAD")
+                    return
+                }
+                method == "GET" && path == "/api/info" -> {
+                    val authed = isAuthorized(headers, query)
+                    val st = _state.value
+                    val obj = LinkedHashMap<String, Any?>().apply {
+                        put("deviceName", deviceName)
+                        put("sharedRootLabel", st.sharedRootLabel)
+                        put("pinRequired", st.pinEnabled)
+                        put("authenticated", authed)
+                        put("readOnly", st.readOnly)
+                        put("freeBytes", runCatching { rootDir.usableSpace }.getOrDefault(0L))
+                        put("totalBytes", runCatching { rootDir.totalSpace }.getOrDefault(0L))
+                        if (authed) {
+                            put("clipboardText", st.clipboardText)
+                        }
+                    }
+                    sendJson(output, 200, "OK", obj)
+                    return
+                }
+                method == "POST" && path == "/api/auth" -> {
+                    val body = readSmallBody(input, headers, maxBytes = 8 * 1024)
+                    val submittedPin = runCatching { SimpleJson.parseObject(body)?.str("pin")?.trim().orEmpty() }.getOrDefault("")
+                    val st = _state.value
+                    if (!st.pinEnabled || submittedPin == st.pinCode) {
+                        val cookie = "folio_sid=$sessionToken; Path=/; HttpOnly; SameSite=Lax"
+                        sendJson(
+                            output,
+                            200,
+                            "OK",
+                            mapOf("ok" to true),
+                            extraHeaders = mapOf("Set-Cookie" to cookie)
+                        )
+                        addLog(LanTransferDirection.ACTION, "新设备已连接", "已通过 PIN 验证", clientIp)
+                    } else {
+                        sendJson(output, 401, "Unauthorized", mapOf("error" to "PIN 码错误，请检查手机屏幕"))
+                    }
+                    return
+                }
+            }
+
+            // Auth guard for all remaining /api/* endpoints
+            if (!isAuthorized(headers, query)) {
+                sendJson(output, 401, "Unauthorized", mapOf("error" to "需要 PIN 授权"))
+                return
+            }
+
+            when {
+                method == "GET" && path == "/api/list" -> handleList(output, query)
+                (method == "GET" || method == "HEAD") && path == "/api/download" -> {
+                    socket.soTimeout = 120_000
+                    handleDownload(output, query, headers, clientIp, headOnly = method == "HEAD")
+                }
+                method == "POST" && path == "/api/download-zip" -> {
+                    socket.soTimeout = 120_000
+                    handleDownloadZip(input, output, headers, clientIp)
+                }
+                method == "POST" && path == "/api/upload" -> {
+                    socket.soTimeout = 180_000
+                    handleUpload(input, output, query, headers, clientIp)
+                }
+                method == "POST" && path == "/api/mkdir" -> handleMkdir(input, output, headers, clientIp)
+                method == "POST" && path == "/api/rename" -> handleRename(input, output, headers, clientIp)
+                method == "POST" && path == "/api/trash" -> handleTrash(input, output, headers, clientIp)
+                method == "GET" && path == "/api/clipboard" -> {
+                    sendJson(output, 200, "OK", mapOf("text" to _state.value.clipboardText))
+                }
+                method == "POST" && path == "/api/clipboard" -> {
+                    val body = readSmallBody(input, headers, maxBytes = 256 * 1024)
+                    val text = runCatching { SimpleJson.parseObject(body)?.str("text").orEmpty() }.getOrDefault("")
+                    _state.update { it.copy(clipboardText = text) }
+                    addLog(
+                        LanTransferDirection.ACTION,
+                        "收到剪贴板文本",
+                        text.take(40).ifBlank { "(已清空)" },
+                        clientIp
+                    )
+                    sendJson(output, 200, "OK", mapOf("ok" to true, "text" to text))
+                }
+                else -> sendJson(output, 404, "Not Found", mapOf("error" to "接口不存在"))
+            }
+        } catch (_: Exception) {
+            // Client closed connection abruptly or socket shut down
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun isAuthorized(headers: Map<String, String>, query: Map<String, String>): Boolean {
+        val st = _state.value
+        if (!st.pinEnabled) return true
+        val pinHeader = headers["x-folio-pin"]
+        if (pinHeader != null && pinHeader == st.pinCode) return true
+        val tokenQuery = query["token"]
+        if (tokenQuery != null && tokenQuery == sessionToken) return true
+        val cookieHeader = headers["cookie"] ?: return false
+        return cookieHeader.split(';').any { part ->
+            val trimmed = part.trim()
+            trimmed.startsWith("folio_sid=") && trimmed.removePrefix("folio_sid=") == sessionToken
+        }
+    }
+
+    private fun handleList(output: OutputStream, query: Map<String, String>) {
+        val relPath = query["path"].orEmpty()
+        val targetDir = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (targetDir == null) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "路径超出共享目录范围"))
+            return
+        }
+        if (!targetDir.exists() || !targetDir.isDirectory) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "目录不存在"))
+            return
+        }
+
+        val showHidden = query["hidden"] == "1"
+        val rawFiles = targetDir.listFiles().orEmpty().filter { f ->
+            val name = f.name
+            if (name == TrashManager.TRASH_DIR_NAME || name == ".nomedia") return@filter false
+            if (!showHidden && name.startsWith(".")) return@filter false
+            true
+        }
+
+        val sorted = rawFiles.sortedWith(
+            compareByDescending<File> { it.isDirectory }
+                .thenComparator { a, b -> NaturalSortComparator.compareNatural(a.name, b.name) }
+        )
+
+        val currentRel = relativeFromRoot(targetDir)
+        val items = sorted.map { f ->
+            val isDir = f.isDirectory
+            val itemRel = if (currentRel.isEmpty()) f.name else "$currentRel/${f.name}"
+            mapOf(
+                "name" to f.name,
+                "path" to itemRel,
+                "isDir" to isDir,
+                "size" to if (isDir) -1L else f.length().coerceAtLeast(0L),
+                "mtime" to f.lastModified(),
+                "ext" to PathRouter.extensionOf(f.name, isDir),
+                "mime" to if (isDir) "inode/directory" else LanNetworkUtils.mimeTypeFor(f.name)
+            )
+        }
+
+        sendJson(
+            output,
+            200,
+            "OK",
+            mapOf(
+                "path" to currentRel,
+                "rootLabel" to _state.value.sharedRootLabel,
+                "readOnly" to _state.value.readOnly,
+                "items" to items
+            )
+        )
+    }
+
+    private fun handleDownload(
+        output: OutputStream,
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        clientIp: String,
+        headOnly: Boolean
+    ) {
+        val relPath = query["path"].orEmpty()
+        val file = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (file == null) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "禁止访问越界路径"))
+            return
+        }
+        if (!file.exists() || !file.isFile) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "文件不存在"))
+            return
+        }
+
+        val inline = query["inline"] == "1"
+        val fileLen = file.length().coerceAtLeast(0L)
+        val mime = LanNetworkUtils.mimeTypeFor(file.name)
+        val disposition = LanNetworkUtils.buildContentDisposition(file.name, inline)
+
+        val rangeHeader = headers["range"]
+        var start = 0L
+        var end = (fileLen - 1L).coerceAtLeast(0L)
+        var partial = false
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true) && fileLen > 0L) {
+            val spec = rangeHeader.substring(6).substringBefore(',').trim()
+            val dash = spec.indexOf('-')
+            if (dash >= 0) {
+                val startStr = spec.substring(0, dash).trim()
+                val endStr = spec.substring(dash + 1).trim()
+                if (startStr.isEmpty() && endStr.isNotEmpty()) {
+                    val suffix = endStr.toLongOrNull() ?: 0L
+                    start = (fileLen - suffix).coerceAtLeast(0L)
+                    end = fileLen - 1L
+                    partial = true
+                } else {
+                    val parsedStart = startStr.toLongOrNull()
+                    if (parsedStart != null) {
+                        start = parsedStart
+                        end = endStr.toLongOrNull()?.coerceAtMost(fileLen - 1L) ?: (fileLen - 1L)
+                        partial = true
+                    }
+                }
+            }
+            if (partial && (start < 0L || start >= fileLen || start > end)) {
+                val hdr = buildString {
+                    append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                    append("Content-Range: bytes */$fileLen\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                output.write(hdr.toByteArray(StandardCharsets.ISO_8859_1))
+                output.flush()
+                return
+            }
+        }
+
+        val contentLength = if (fileLen == 0L) 0L else (end - start + 1L)
+        val headerText = buildString {
+            append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $mime\r\n")
+            append("Content-Disposition: $disposition\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            if (partial) {
+                append("Content-Range: bytes $start-$end/$fileLen\r\n")
+            }
+            append("Content-Length: $contentLength\r\n")
+            append("Cache-Control: no-cache\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headerText.toByteArray(StandardCharsets.ISO_8859_1))
+        output.flush()
+        if (headOnly || contentLength == 0L) return
+
+        beginTransfer()
+        var streamed = 0L
+        try {
+            val buf = ByteArray(256 * 1024)
+            RandomAccessFile(file, "r").use { raf ->
+                if (start > 0L) raf.seek(start)
+                var remaining = contentLength
+                while (remaining > 0L && running.get()) {
+                    val n = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    remaining -= n
+                    streamed += n
+                    addSentBytes(n.toLong())
+                }
+            }
+            output.flush()
+            if (!inline && (!partial || start == 0L)) {
+                addLog(LanTransferDirection.DOWNLOAD, "下载 ${file.name}", "${formatSizeSimple(streamed)}", clientIp)
+            }
+        } finally {
+            endTransfer()
+        }
+    }
+
+    /**
+     * Streams a live ZIP archive of selected files & folders straight to the HTTP response
+     * using chunked encoding -> ZERO temporary ZIP file on the phone!
+     */
+    private fun handleDownloadZip(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        val body = readSmallBody(input, headers, maxBytes = 256 * 1024)
+        val paths = ArrayList<File>()
+        val requested = runCatching { SimpleJson.parseObject(body)?.strList("paths").orEmpty() }.getOrDefault(emptyList())
+        for (rel in requested) {
+            val resolved = LanNetworkUtils.resolveSafeChild(rootDir, rel)
+            if (resolved != null && resolved.exists()) {
+                paths.add(resolved)
+            }
+        }
+        if (paths.isEmpty()) {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "未选择有效文件"))
+            return
+        }
+
+        val archiveName = if (paths.size == 1) "${paths.first().name}.zip" else "Folio_打包_${paths.size}项.zip"
+        val disposition = LanNetworkUtils.buildContentDisposition(archiveName, inline = false)
+        val headerText = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/zip\r\n")
+            append("Content-Disposition: $disposition\r\n")
+            append("Transfer-Encoding: chunked\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headerText.toByteArray(StandardCharsets.ISO_8859_1))
+        output.flush()
+
+        beginTransfer()
+        val buf = ByteArray(128 * 1024)
+        var packedFiles = 0
+        try {
+            val chunkedOut = ChunkedTransferOutputStream(output) { delta -> addSentBytes(delta) }
+            ZipOutputStream(BufferedOutputStream(chunkedOut, 128 * 1024), StandardCharsets.UTF_8).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
+
+                fun packRec(file: File, entryName: String) {
+                    if (!running.get()) return
+                    if (file.name == TrashManager.TRASH_DIR_NAME) return
+                    if (file.isDirectory) {
+                        val dirEntry = entryName.trimEnd('/') + "/"
+                        val children = file.listFiles().orEmpty()
+                        if (children.isEmpty()) {
+                            zos.putNextEntry(ZipEntry(dirEntry).apply { time = file.lastModified() })
+                            zos.closeEntry()
+                        } else {
+                            for (c in children) {
+                                packRec(c, "$dirEntry${c.name}")
+                            }
+                        }
+                    } else if (file.isFile) {
+                        zos.putNextEntry(ZipEntry(entryName).apply { time = file.lastModified() })
+                        FileInputStream(file).use { fis ->
+                            while (running.get()) {
+                                val n = fis.read(buf)
+                                if (n <= 0) break
+                                zos.write(buf, 0, n)
+                            }
+                        }
+                        zos.closeEntry()
+                        packedFiles++
+                    }
+                }
+
+                for (p in paths) {
+                    packRec(p, p.name)
+                }
+            }
+            chunkedOut.finish()
+            output.flush()
+            addLog(LanTransferDirection.DOWNLOAD, "打包下载 $archiveName", "$packedFiles 个文件", clientIp)
+        } finally {
+            endTransfer()
+        }
+    }
+
+    /**
+     * Streaming raw-body upload endpoint:
+     * `POST /api/upload?dir=<subDir>&relPath=<fileOrNestedRelativePath>`
+     * Uses constant 256 KB RAM regardless of file size (multi-GB videos supported cleanly).
+     */
+    private fun handleUpload(
+        input: InputStream,
+        output: OutputStream,
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式，请在手机端开启上传权限"))
+            return
+        }
+
+        val dirRel = query["dir"].orEmpty()
+        val rawRelPath = query["relPath"] ?: query["name"] ?: ""
+        val cleanRelPath = LanNetworkUtils.sanitizeRelativePath(rawRelPath)
+        if (cleanRelPath.isNullOrBlank()) {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "上传文件名无效"))
+            return
+        }
+
+        val destBaseDir = LanNetworkUtils.resolveSafeChild(rootDir, dirRel)
+        if (destBaseDir == null || !destBaseDir.exists() || !destBaseDir.isDirectory) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "目标目录无效或越界"))
+            return
+        }
+
+        val combinedRel = if (dirRel.isBlank()) cleanRelPath else "${dirRel.trim('/')}/$cleanRelPath"
+        val resolvedTarget = LanNetworkUtils.resolveSafeChild(rootDir, combinedRel)
+        if (resolvedTarget == null) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "上传路径超出共享范围"))
+            return
+        }
+
+        val targetParent = resolvedTarget.parentFile ?: destBaseDir
+        targetParent.mkdirs()
+
+        val overwrite = query["overwrite"] == "1"
+        val finalName = if (!overwrite && resolvedTarget.exists()) {
+            val existing = targetParent.list()?.toSet().orEmpty()
+            PathRouter.generateNonConflictingName(existing, resolvedTarget.name, isDirectory = false)
+        } else {
+            resolvedTarget.name
+        }
+        val finalFile = File(targetParent, finalName)
+        val tempFile = File(targetParent, ".folio_up_${UUID.randomUUID().toString().take(8)}_$finalName.part")
+
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+        if (contentLength < 0L && !isChunked) {
+            sendJson(output, 411, "Length Required", mapOf("error" to "缺少 Content-Length"))
+            return
+        }
+
+        beginTransfer()
+        var written = 0L
+        var completed = false
+        try {
+            val buf = ByteArray(256 * 1024)
+            BufferedOutputStream(FileOutputStream(tempFile), 256 * 1024).use { fos ->
+                if (isChunked) {
+                    written = copyChunkedInput(input, fos, buf) { delta -> addReceivedBytes(delta) }
+                } else {
+                    var remaining = contentLength
+                    while (remaining > 0L && running.get()) {
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                        if (n <= 0) break
+                        fos.write(buf, 0, n)
+                        remaining -= n
+                        written += n
+                        addReceivedBytes(n.toLong())
+                    }
+                    if (remaining != 0L) {
+                        throw IOException("客户端中断了上传连接")
+                    }
+                }
+                fos.flush()
+            }
+
+            if (finalFile.exists() && overwrite) {
+                finalFile.delete()
+            }
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+            completed = true
+            onFilesChanged(targetParent.absolutePath)
+            addLog(LanTransferDirection.UPLOAD, "上传 ${finalFile.name}", formatSizeSimple(written), clientIp)
+            sendJson(
+                output,
+                200,
+                "OK",
+                mapOf(
+                    "ok" to true,
+                    "name" to finalFile.name,
+                    "path" to relativeFromRoot(finalFile),
+                    "size" to written
+                )
+            )
+        } catch (e: Exception) {
+            sendJson(output, 500, "Internal Server Error", mapOf("error" to (e.message ?: "上传失败")))
+        } finally {
+            if (!completed) {
+                runCatching { tempFile.delete() }
+            }
+            endTransfer()
+        }
+    }
+
+    private fun handleMkdir(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 16 * 1024)
+        val json = runCatching { SimpleJson.parseObject(body) }.getOrNull()
+        val dirRel = json?.str("dir").orEmpty()
+        val rawName = json?.str("name").orEmpty()
+        val safeName = LanNetworkUtils.sanitizeFileNameSegment(rawName)
+        if (safeName.isBlank() || safeName == "." || safeName == "..") {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "文件夹名称无效"))
+            return
+        }
+        val parent = LanNetworkUtils.resolveSafeChild(rootDir, dirRel)
+        if (parent == null || !parent.isDirectory) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "目标目录越界"))
+            return
+        }
+        val newDir = File(parent, safeName)
+        if (newDir.exists()) {
+            sendJson(output, 409, "Conflict", mapOf("error" to "同名文件或文件夹已存在"))
+            return
+        }
+        if (newDir.mkdirs()) {
+            onFilesChanged(parent.absolutePath)
+            addLog(LanTransferDirection.ACTION, "新建文件夹 $safeName", relativeFromRoot(parent).ifBlank { "/" }, clientIp)
+            sendJson(output, 200, "OK", mapOf("ok" to true))
+        } else {
+            sendJson(output, 500, "Internal Server Error", mapOf("error" to "创建文件夹失败"))
+        }
+    }
+
+    private fun handleRename(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 16 * 1024)
+        val json = runCatching { SimpleJson.parseObject(body) }.getOrNull()
+        val relPath = json?.str("path").orEmpty()
+        val newName = LanNetworkUtils.sanitizeFileNameSegment(json?.str("newName").orEmpty())
+        if (newName.isBlank() || newName == "." || newName == "..") {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "新名称无效"))
+            return
+        }
+        val target = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (target == null || target == rootDir || !target.exists()) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "找不到目标项"))
+            return
+        }
+        val parent = target.parentFile ?: return
+        val dest = File(parent, newName)
+        if (dest.exists()) {
+            sendJson(output, 409, "Conflict", mapOf("error" to "目标名称已存在"))
+            return
+        }
+        if (target.renameTo(dest)) {
+            onFilesChanged(parent.absolutePath)
+            addLog(LanTransferDirection.ACTION, "重命名", "${target.name} → $newName", clientIp)
+            sendJson(output, 200, "OK", mapOf("ok" to true))
+        } else {
+            sendJson(output, 500, "Internal Server Error", mapOf("error" to "重命名失败"))
+        }
+    }
+
+    private fun handleTrash(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 64 * 1024)
+        val relPaths = runCatching { SimpleJson.parseObject(body)?.strList("paths").orEmpty() }.getOrDefault(emptyList())
+        if (relPaths.isEmpty()) {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "未指定文件"))
+            return
+        }
+        val nodes = ArrayList<FileNode>()
+        for (rel in relPaths) {
+            val f = LanNetworkUtils.resolveSafeChild(rootDir, rel) ?: continue
+            if (f == rootDir || !f.exists()) continue
+            nodes.add(
+                FileNode(
+                    path = f.absolutePath,
+                    name = f.name,
+                    parentPath = f.parent.orEmpty(),
+                    isDirectory = f.isDirectory,
+                    size = if (f.isDirectory) -1L else f.length(),
+                    lastModified = f.lastModified(),
+                    extension = PathRouter.extensionOf(f.name, f.isDirectory),
+                    isHidden = f.name.startsWith("."),
+                    backend = StorageBackend.LOCAL_POSIX
+                )
+            )
+        }
+        val roots = allowedTrashRootsProvider().ifEmpty { listOf(rootDir.absolutePath) }
+        val res = runBlocking { TrashManager.moveToTrash(nodes, roots) }
+        if (res.trashedCount > 0) {
+            nodes.map { it.parentPath }.distinct().forEach { onFilesChanged(it) }
+            addLog(LanTransferDirection.ACTION, "移入手机回收站", "${res.trashedCount} 项（可在手机端恢复）", clientIp)
+            sendJson(output, 200, "OK", mapOf("ok" to true, "trashed" to res.trashedCount))
+        } else {
+            sendJson(output, 400, "Bad Request", mapOf("error" to (res.errorMessage ?: "移入回收站失败")))
+        }
+    }
+
+    private fun relativeFromRoot(file: File): String {
+        val rootPath = rootDir.canonicalPath
+        val filePath = file.canonicalPath
+        if (filePath == rootPath) return ""
+        return filePath.removePrefix(rootPath).trimStart(File.separatorChar).replace(File.separatorChar, '/')
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val out = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (out.size() == 0) null else out.toString(StandardCharsets.ISO_8859_1.name())
+            }
+            if (b == '\n'.code) {
+                val bytes = out.toByteArray()
+                val len = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, len, StandardCharsets.ISO_8859_1)
+            }
+            out.write(b)
+            if (out.size() > 16 * 1024) throw IOException("Header line too long")
+        }
+    }
+
+    private fun readSmallBody(input: InputStream, headers: Map<String, String>, maxBytes: Int): String {
+        val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, maxBytes) ?: 0
+        if (len == 0) return ""
+        val buf = ByteArray(len)
+        var off = 0
+        while (off < len) {
+            val n = input.read(buf, off, len - off)
+            if (n <= 0) break
+            off += n
+        }
+        return String(buf, 0, off, StandardCharsets.UTF_8)
+    }
+
+    private fun copyChunkedInput(
+        input: InputStream,
+        out: OutputStream,
+        buf: ByteArray,
+        onBytes: (Long) -> Unit
+    ): Long {
+        var total = 0L
+        while (running.get()) {
+            val sizeLine = readAsciiLine(input)?.substringBefore(';')?.trim() ?: break
+            val chunkSize = sizeLine.toLongOrNull(16) ?: throw IOException("无效 chunk 大小")
+            if (chunkSize == 0L) {
+                readAsciiLine(input) // trailing CRLF
+                break
+            }
+            var rem = chunkSize
+            while (rem > 0L) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                if (n <= 0) throw IOException("Chunk 数据不完整")
+                out.write(buf, 0, n)
+                rem -= n
+                total += n
+                onBytes(n.toLong())
+            }
+            readAsciiLine(input) // CRLF after chunk
+        }
+        return total
+    }
+
+    private fun sendJson(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        body: Map<String, Any?>,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
+        sendBytes(
+            output = output,
+            code = code,
+            reason = reason,
+            contentType = "application/json; charset=utf-8",
+            data = SimpleJson.encode(body).toByteArray(StandardCharsets.UTF_8),
+            extraHeaders = extraHeaders
+        )
+    }
+
+    private fun sendBytes(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        data: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+        headOnly: Boolean = false
+    ) {
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Content-Length: ").append(data.size).append("\r\n")
+        sb.append("Cache-Control: no-store\r\n")
+        for ((k, v) in extraHeaders) {
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+        if (!headOnly && data.isNotEmpty()) {
+            output.write(data)
+        }
+        output.flush()
+    }
+
+    private fun sendEmpty(output: OutputStream, code: Int, reason: String) {
+        val hdr = "HTTP/1.1 $code $reason\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        output.write(hdr.toByteArray(StandardCharsets.ISO_8859_1))
+        output.flush()
+    }
+
+    private fun beginTransfer() {
+        val count = activeTransfers.incrementAndGet()
+        _state.update { it.copy(activeTransfers = count) }
+    }
+
+    private fun endTransfer() {
+        val count = activeTransfers.decrementAndGet().coerceAtLeast(0)
+        _state.update {
+            it.copy(
+                activeTransfers = count,
+                bytesSent = bytesSent.get(),
+                bytesReceived = bytesReceived.get()
+            )
+        }
+    }
+
+    private var lastMetricsEmitMs = 0L
+
+    private fun addSentBytes(delta: Long) {
+        val total = bytesSent.addAndGet(delta)
+        val now = System.currentTimeMillis()
+        if (now - lastMetricsEmitMs >= 250L) {
+            lastMetricsEmitMs = now
+            _state.update { it.copy(bytesSent = total) }
+        }
+    }
+
+    private fun addReceivedBytes(delta: Long) {
+        val total = bytesReceived.addAndGet(delta)
+        val now = System.currentTimeMillis()
+        if (now - lastMetricsEmitMs >= 250L) {
+            lastMetricsEmitMs = now
+            _state.update { it.copy(bytesReceived = total) }
+        }
+    }
+
+    private fun addLog(direction: LanTransferDirection, title: String, detail: String, clientIp: String) {
+        val entry = LanTransferLogEntry(
+            direction = direction,
+            title = title,
+            detail = detail,
+            clientIp = clientIp
+        )
+        _state.update { cur ->
+            cur.copy(recentLogs = (listOf(entry) + cur.recentLogs).take(30))
+        }
+    }
+
+    private fun formatSizeSimple(bytes: Long): String {
+        return when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
+            bytes < 1024L * 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+            else -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    private fun generatePin(): String {
+        val rnd = SecureRandom()
+        return (1000 + rnd.nextInt(9000)).toString()
+    }
+}
+
+private class ChunkedTransferOutputStream(
+    private val target: OutputStream,
+    private val onBytesWritten: (Long) -> Unit
+) : OutputStream() {
+
+    private var finished = false
+
+    override fun write(b: Int) {
+        write(byteArrayOf(b.toByte()), 0, 1)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        if (len <= 0 || finished) return
+        val hex = Integer.toHexString(len) + "\r\n"
+        target.write(hex.toByteArray(StandardCharsets.ISO_8859_1))
+        target.write(b, off, len)
+        target.write("\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+        onBytesWritten(len.toLong())
+    }
+
+    fun finish() {
+        if (!finished) {
+            finished = true
+            target.write("0\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+            target.flush()
+        }
+    }
+
+    override fun flush() {
+        target.flush()
+    }
+
+    override fun close() {
+        finish()
+    }
+}

@@ -15,8 +15,12 @@ import com.folio.files.engine.DuplicateScanResult
 import com.folio.files.engine.NaturalSortComparator
 import com.folio.files.engine.PathRouter
 import com.folio.files.engine.StorageInsightsEngine
+import com.folio.files.engine.TrashManager
+import com.folio.files.engine.TrashSummary
+import com.folio.files.engine.TrashedItem
 import com.folio.files.engine.ZipArchiveEngine
 import com.folio.files.engine.ZipVirtualItem
+import com.folio.files.lan.LanServerState
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
 import com.folio.files.model.ClipboardOperation
@@ -40,6 +44,7 @@ import com.folio.files.ui.components.AnalyticsSubTab
 import com.folio.files.ui.components.ZipBrowserUiState
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
+import com.folio.files.util.RangeSelectionHelper
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -123,6 +128,8 @@ data class FileBrowserUiState(
     val viewDensity: ViewDensity = ViewDensity.COMFORTABLE,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val selectedPaths: Set<String> = emptySet(),
+    val selectionAnchorPath: String? = null,
+    val isRangePickMode: Boolean = false,
     val clipboard: ClipboardState? = null,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
@@ -144,7 +151,13 @@ data class FileBrowserUiState(
     val isScanningLargeFiles: Boolean = false,
     val duplicateScanResult: DuplicateScanResult = DuplicateScanResult(),
     val isScanningDuplicates: Boolean = false,
-    val zipBrowserState: ZipBrowserUiState? = null
+    val zipBrowserState: ZipBrowserUiState? = null,
+    val isTrashMode: Boolean = false,
+    val trashedItems: List<TrashedItem> = emptyList(),
+    val trashSummary: TrashSummary = TrashSummary(),
+    val isLoadingTrash: Boolean = false,
+    val showLanTransferOverlay: Boolean = false,
+    val lanServerState: LanServerState = LanServerState()
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -161,6 +174,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private val storageAnalyzer = app.storageAnalyzer
     private val shizukuController = app.shizukuController
     private val transferManager = app.transferManager
+    private val lanController = app.lanTransferController
 
     private val _uiState = MutableStateFlow(FileBrowserUiState())
     val uiState: StateFlow<FileBrowserUiState> = _uiState.asStateFlow()
@@ -229,6 +243,24 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        viewModelScope.launch {
+            lanController.state.collect { lanState ->
+                _uiState.update { it.copy(lanServerState = lanState) }
+            }
+        }
+
+        viewModelScope.launch {
+            lanController.changedDirs.collect { changedDir ->
+                engine.invalidateCache(changedDir)
+                storageAnalyzer.invalidate(changedDir)
+                val cur = _uiState.value
+                if (PathRouter.normalize(cur.currentPath) == PathRouter.normalize(changedDir)) {
+                    refreshCurrentDirectory(forceReload = true)
+                }
+                refreshTrashSummary()
+            }
+        }
+
         // Load real StorageVolumes & shortcuts off main thread without blocking first frame
         viewModelScope.launch {
             val (vols, shortcuts) = storageRepo.refreshVolumesAndShortcuts()
@@ -247,7 +279,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         // Defer PackageManager scan until after initial directory frame has rendered
         viewModelScope.launch {
             cleanupZipEphemeralCache()
-            delay(600L)
+            delay(450L)
+            refreshTrashSummary()
+            delay(200L)
             storageRepo.warmUpAppLabels()
         }
 
@@ -316,7 +350,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 currentPath = target,
                 breadcrumbs = PathRouter.buildBreadcrumbs(target, volumes),
                 selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
                 isRecentsMode = false,
+                isTrashMode = false,
                 isSearchActive = false,
                 searchQuery = "",
                 isDeepSearch = false,
@@ -348,6 +385,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             closePreview()
             return true
         }
+        if (state.showLanTransferOverlay) {
+            setLanTransferVisible(false)
+            return true
+        }
         val zipState = state.zipBrowserState
         if (zipState != null) {
             if (zipState.currentSubPath.isNotEmpty()) {
@@ -368,6 +409,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (state.isSearchActive) {
             setSearchActive(false)
+            return true
+        }
+        if (state.isTrashMode) {
+            setTrashMode(false)
             return true
         }
         if (state.isRecentsMode) {
@@ -608,8 +653,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 isUsageChartMode = enabled,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
+                isTrashMode = if (enabled) false else it.isTrashMode,
                 analyticsSubTab = if (enabled) it.analyticsSubTab else AnalyticsSubTab.DONUT,
                 selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
                 isSearchActive = if (enabled) false else it.isSearchActive
             )
         }
@@ -634,8 +682,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 isUsageChartMode = true,
                 isRecentsMode = false,
+                isTrashMode = false,
                 analyticsSubTab = tab,
                 selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
                 isSearchActive = false
             )
         }
@@ -690,13 +741,189 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 isRecentsMode = enabled,
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                isTrashMode = if (enabled) false else it.isTrashMode,
                 selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
                 isSearchActive = false
             )
         }
         if (enabled) {
             loadRecentFiles()
         }
+    }
+
+    // --- Local Recycle Bin (Trash) ---
+
+    fun setTrashMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isTrashMode = enabled,
+                isRecentsMode = if (enabled) false else it.isRecentsMode,
+                isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
+                isSearchActive = false
+            )
+        }
+        if (enabled) {
+            loadTrashItems()
+        }
+    }
+
+    fun loadTrashItems() {
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        _uiState.update { it.copy(isLoadingTrash = true) }
+        viewModelScope.launch {
+            val items = TrashManager.listTrashedItems(roots)
+            val totalBytes = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            _uiState.update {
+                it.copy(
+                    trashedItems = items,
+                    trashSummary = TrashSummary(items.size, totalBytes),
+                    isLoadingTrash = false
+                )
+            }
+        }
+    }
+
+    fun refreshTrashSummary() {
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        viewModelScope.launch {
+            val summary = TrashManager.getTrashSummary(roots)
+            _uiState.update { it.copy(trashSummary = summary) }
+        }
+    }
+
+    fun canMoveAllToTrash(nodes: List<FileNode>): Boolean {
+        if (nodes.isEmpty()) return false
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        return nodes.all { TrashManager.canMoveToTrash(it, roots) }
+    }
+
+    fun moveNodesToTrash(nodes: List<FileNode>) {
+        if (nodes.isEmpty()) return
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        clearSelection()
+        viewModelScope.launch {
+            val res = TrashManager.moveToTrash(nodes, roots)
+            val msg = if (res.failedCount == 0) {
+                "已将 ${res.trashedCount} 项移入回收站（可随时恢复）"
+            } else {
+                "移入回收站：${res.trashedCount} 成功，${res.failedCount} 失败${res.errorMessage?.let { " ($it)" }.orEmpty()}"
+            }
+            emitToast(msg)
+            nodes.forEach {
+                engine.invalidateCache(it.parentPath)
+                storageAnalyzer.invalidate(it.parentPath)
+            }
+            refreshCurrentDirectory(forceReload = true)
+            refreshTrashSummary()
+            val cur = _uiState.value
+            if (cur.isRecentsMode) loadRecentFiles()
+            if (cur.isUsageChartMode) {
+                when (cur.analyticsSubTab) {
+                    AnalyticsSubTab.LARGE_FILES -> scanLargeFiles()
+                    AnalyticsSubTab.DUPLICATES -> scanDuplicateFiles()
+                    AnalyticsSubTab.DONUT -> Unit
+                }
+            }
+        }
+    }
+
+    fun restoreTrashItems(items: List<TrashedItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val res = TrashManager.restoreItems(items)
+            val msg = if (res.failedCount == 0) {
+                "已恢复 ${res.restoredCount} 项到原目录"
+            } else {
+                "恢复完成：${res.restoredCount} 成功，${res.failedCount} 失败${res.errorMessage?.let { " ($it)" }.orEmpty()}"
+            }
+            emitToast(msg)
+            items.map { it.originalParentPath }.distinct().forEach { p ->
+                engine.invalidateCache(p)
+                storageAnalyzer.invalidate(p)
+            }
+            loadTrashItems()
+            refreshCurrentDirectory(forceReload = true)
+        }
+    }
+
+    fun permanentlyDeleteTrashItems(items: List<TrashedItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val count = TrashManager.permanentlyDelete(items)
+            emitToast("已彻底永久删除 $count 项")
+            loadTrashItems()
+        }
+    }
+
+    fun emptyTrash() {
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        viewModelScope.launch {
+            val count = TrashManager.emptyTrash(roots)
+            emitToast("已清空回收站（释放 $count 项）")
+            loadTrashItems()
+        }
+    }
+
+    // --- Zero-Client LAN Web Transfer (Android <-> Mac / Windows) ---
+
+    fun setLanTransferVisible(visible: Boolean) {
+        if (visible && _uiState.value.lanServerState.isRunning) {
+            lanController.refreshAddresses()
+        }
+        _uiState.update { it.copy(showLanTransferOverlay = visible) }
+    }
+
+    fun startLanTransfer(shareWholeStorage: Boolean) {
+        val st = _uiState.value
+        val primaryRoot = st.volumes.firstOrNull { it.isPrimary }?.rootPath ?: storageRepo.getPrimaryRootPath()
+        val canShareCurrent = !st.isCurrentPathRestricted && File(st.currentPath).isDirectory
+        val targetPath = if (shareWholeStorage || !canShareCurrent) primaryRoot else st.currentPath
+        val targetLabel = if (targetPath == primaryRoot) "内部存储" else PathRouter.displayNameOf(targetPath, st.volumes)
+        val res = lanController.startServer(targetPath, targetLabel)
+        if (res.isFailure) {
+            emitToast("启动局域网快传失败：${res.exceptionOrNull()?.message}")
+        }
+    }
+
+    fun stopLanTransfer() {
+        lanController.stopServer()
+        emitToast("已停止局域网快传服务")
+    }
+
+    fun refreshLanAddresses() {
+        lanController.refreshAddresses()
+    }
+
+    fun switchLanScope(shareWholeStorage: Boolean) {
+        val st = _uiState.value
+        val primaryRoot = st.volumes.firstOrNull { it.isPrimary }?.rootPath ?: storageRepo.getPrimaryRootPath()
+        val canShareCurrent = !st.isCurrentPathRestricted && File(st.currentPath).isDirectory
+        val targetPath = if (shareWholeStorage || !canShareCurrent) primaryRoot else st.currentPath
+        val targetLabel = if (targetPath == primaryRoot) "内部存储" else PathRouter.displayNameOf(targetPath, st.volumes)
+        lanController.switchSharedRoot(targetPath, targetLabel)
+        emitToast("已切换共享范围：$targetLabel")
+    }
+
+    fun setLanPinEnabled(enabled: Boolean) {
+        lanController.setPinEnabled(enabled)
+    }
+
+    fun regenerateLanPin() {
+        val newPin = lanController.regeneratePin()
+        emitToast("已更新 PIN 码：$newPin（已断开旧会话）")
+    }
+
+    fun setLanReadOnly(readOnly: Boolean) {
+        lanController.setReadOnly(readOnly)
+    }
+
+    fun setLanClipboard(text: String) {
+        lanController.setClipboardText(text)
     }
 
     fun loadRecentFiles() {
@@ -857,28 +1084,122 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleSelect(path: String) {
+        val cur = _uiState.value
+        if (cur.isRangePickMode && cur.isSelectionMode) {
+            selectRangeTo(path)
+            return
+        }
         _uiState.update { state ->
             val next = state.selectedPaths.toMutableSet()
-            if (!next.add(path)) next.remove(path)
-            state.copy(selectedPaths = next)
+            val added = next.add(path)
+            if (!added) next.remove(path)
+            state.copy(
+                selectedPaths = next,
+                selectionAnchorPath = when {
+                    added -> path
+                    next.isEmpty() -> null
+                    state.selectionAnchorPath == path -> next.lastOrNull()
+                    else -> state.selectionAnchorPath
+                },
+                isRangePickMode = if (next.isEmpty()) false else state.isRangePickMode
+            )
+        }
+    }
+
+    /**
+     * Long-press gesture: enters selection mode if idle; if ALREADY in selection mode,
+     * instantly selects the contiguous range from the anchor item to [node].
+     */
+    fun onItemLongClick(node: FileNode) {
+        val cur = _uiState.value
+        if (!cur.isSelectionMode) {
+            toggleSelect(node.path)
+        } else {
+            selectRangeTo(node.path)
+        }
+    }
+
+    fun selectRangeTo(targetPath: String) {
+        val cur = _uiState.value
+        val ordered = cur.items.map { it.path }
+        val next = RangeSelectionHelper.selectRangeTo(
+            orderedPaths = ordered,
+            existingSelection = cur.selectedPaths,
+            anchorPath = cur.selectionAnchorPath,
+            targetPath = targetPath
+        )
+        val delta = next.size - cur.selectedPaths.size
+        _uiState.update {
+            it.copy(
+                selectedPaths = next,
+                selectionAnchorPath = targetPath,
+                isRangePickMode = false
+            )
+        }
+        if (delta > 0) {
+            emitToast("区间连选完成，已选 ${next.size} 项")
+        }
+    }
+
+    fun triggerRangeSelectButton() {
+        val cur = _uiState.value
+        if (cur.selectedPaths.size >= 2) {
+            val ordered = cur.items.map { it.path }
+            val filled = RangeSelectionHelper.fillBoundingRange(ordered, cur.selectedPaths)
+            val added = filled.size - cur.selectedPaths.size
+            _uiState.update {
+                it.copy(
+                    selectedPaths = filled,
+                    isRangePickMode = false
+                )
+            }
+            if (added > 0) {
+                emitToast("已自动连选首尾区间，共 ${filled.size} 项")
+            } else {
+                // Already contiguous -> let user pick a new endpoint to extend range
+                _uiState.update { it.copy(isRangePickMode = !it.isRangePickMode) }
+                if (!cur.isRangePickMode) {
+                    emitToast("请点击新的终点项以扩展连选区间")
+                }
+            }
+        } else if (cur.selectedPaths.size == 1) {
+            val nextMode = !cur.isRangePickMode
+            _uiState.update { it.copy(isRangePickMode = nextMode) }
+            if (nextMode) {
+                emitToast("请点击终点文件以连选区间")
+            }
         }
     }
 
     fun selectAll() {
         _uiState.update { state ->
-            state.copy(selectedPaths = state.items.map { it.path }.toSet())
+            state.copy(
+                selectedPaths = state.items.map { it.path }.toSet(),
+                isRangePickMode = false
+            )
         }
     }
 
     fun invertSelection() {
         _uiState.update { state ->
             val all = state.items.map { it.path }.toSet()
-            state.copy(selectedPaths = all - state.selectedPaths)
+            val inverted = all - state.selectedPaths
+            state.copy(
+                selectedPaths = inverted,
+                selectionAnchorPath = inverted.lastOrNull(),
+                isRangePickMode = false
+            )
         }
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update {
+            it.copy(
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false
+            )
+        }
     }
 
     fun getSelectedNodes(): List<FileNode> {

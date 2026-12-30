@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -487,67 +489,107 @@ private const val DELETE_CONFIRM_PHRASE = "确认删除"
 fun DeleteConfirmDialog(
     count: Int,
     firstName: String,
-    onConfirm: () -> Unit,
+    canMoveToTrash: Boolean = false,
+    titleOverride: String? = null,
+    onMoveToTrash: (() -> Unit)? = null,
+    onConfirmPermanent: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
-    var confirmInput by remember(count, firstName) { mutableStateOf("") }
+    var permanentMode by remember(count, firstName, canMoveToTrash) {
+        mutableStateOf(!canMoveToTrash || onMoveToTrash == null)
+    }
+    var confirmInput by remember(count, firstName, permanentMode) { mutableStateOf("") }
     val isConfirmed = confirmInput.trim() == DELETE_CONFIRM_PHRASE
 
-    val detail = if (count == 1) {
-        "即将永久删除「$firstName」，此操作不可撤销。"
-    } else {
-        "即将永久删除所选的 $count 项文件或文件夹（含「$firstName」等），此操作不可撤销。"
-    }
+    val itemDesc = if (count == 1) "「$firstName」" else "所选的 $count 项（含「$firstName」等）"
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "危险操作：永久删除",
+                text = titleOverride ?: if (permanentMode) "危险操作：彻底永久删除" else "删除文件",
                 style = MaterialTheme.typography.titleMedium,
-                color = palette.danger
+                color = if (permanentMode) palette.danger else palette.textPrimary
             )
         },
         text = {
             Column {
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textPrimary
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "为防止误删，请在下方输入「$DELETE_CONFIRM_PHRASE」以执行删除：",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = confirmInput,
-                    onValueChange = { confirmInput = it },
-                    singleLine = true,
-                    placeholder = { Text("输入：$DELETE_CONFIRM_PHRASE") },
-                    isError = confirmInput.isNotEmpty() && !isConfirmed,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (!permanentMode) {
+                    Text(
+                        text = "将$itemDesc 移入本地回收站（保留 30 天，可随时一键还原到原目录）。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = { permanentMode = true },
+                        modifier = Modifier.align(Alignment.Start)
+                    ) {
+                        Text(
+                            text = "不进回收站，改为彻底永久删除 ›",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.danger
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "即将彻底永久删除$itemDesc，此操作不可撤销且无法从回收站找回。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "为防止误删，请在下方输入「$DELETE_CONFIRM_PHRASE」以执行删除：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirmInput,
+                        onValueChange = { confirmInput = it },
+                        singleLine = true,
+                        placeholder = { Text("输入：$DELETE_CONFIRM_PHRASE") },
+                        isError = confirmInput.isNotEmpty() && !isConfirmed,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (canMoveToTrash && onMoveToTrash != null) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = { permanentMode = false }) {
+                            Text("‹ 返回移入回收站", color = palette.accent)
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = isConfirmed,
-                onClick = {
-                    if (confirmInput.trim() == DELETE_CONFIRM_PHRASE) {
-                        onConfirm()
+            if (!permanentMode && onMoveToTrash != null) {
+                Button(
+                    onClick = {
+                        onMoveToTrash()
                         onDismiss()
-                    }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                ) {
+                    Text("移入回收站")
                 }
-            ) {
-                Text(
-                    text = "执行删除",
-                    color = if (isConfirmed) palette.danger else palette.textMuted,
-                    fontWeight = FontWeight.SemiBold
-                )
+            } else {
+                TextButton(
+                    enabled = isConfirmed,
+                    onClick = {
+                        if (confirmInput.trim() == DELETE_CONFIRM_PHRASE) {
+                            onConfirmPermanent()
+                            onDismiss()
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "执行彻底删除",
+                        color = if (isConfirmed) palette.danger else palette.textMuted,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         },
         dismissButton = {

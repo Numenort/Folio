@@ -1,0 +1,562 @@
+package com.folio.files.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.folio.files.lan.LanServerState
+import com.folio.files.lan.LanTransferDirection
+import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.util.FileFormatters
+
+/**
+ * Full-screen Phone Control Panel for zero-client LAN Web Transfer (Android <-> Mac / Windows).
+ */
+@Composable
+fun LanTransferOverlay(
+    visible: Boolean,
+    serverState: LanServerState,
+    currentFolderPath: String,
+    currentFolderLabel: String,
+    primaryRootPath: String,
+    canShareCurrentFolder: Boolean,
+    onClose: () -> Unit,
+    onStartServer: (shareWholeStorage: Boolean) -> Unit,
+    onStopServer: () -> Unit,
+    onRefreshIp: () -> Unit,
+    onSwitchScope: (shareWholeStorage: Boolean) -> Unit,
+    onTogglePin: (Boolean) -> Unit,
+    onRegeneratePin: () -> Unit,
+    onToggleReadOnly: (Boolean) -> Unit,
+    onSendClipboard: (String) -> Unit,
+    onCopiedToast: (String) -> Unit
+) {
+    if (!visible) return
+    val palette = FolioThemeTokens.palette
+    val clipboardManager = LocalClipboardManager.current
+    var shareWholeStorage by remember(serverState.sharedRootPath, primaryRootPath, canShareCurrentFolder) {
+        mutableStateOf(
+            if (serverState.isRunning) {
+                serverState.sharedRootPath == primaryRootPath
+            } else {
+                !canShareCurrentFolder
+            }
+        )
+    }
+    var clipDraft by remember { mutableStateOf(serverState.clipboardText) }
+    LaunchedEffect(serverState.clipboardText) {
+        clipDraft = serverState.clipboardText
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.surfaceElevated)
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = palette.textPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "局域网快传（Mac / Windows）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = "内置轻量 Web 服务 · 电脑浏览器直连，无需装客户端",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (serverState.isRunning) palette.success.copy(alpha = 0.14f)
+                        else palette.surfaceSubtle
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (serverState.isRunning) palette.success else palette.textMuted)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (serverState.isRunning) "运行中" else "已停止",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (serverState.isRunning) palette.success else palette.textMuted
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Hero Power + URL Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surfaceElevated)
+                    .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (serverState.isRunning) palette.success.copy(alpha = 0.15f) else palette.accentSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (serverState.isRunning) Icons.Rounded.Wifi else Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = if (serverState.isRunning) palette.success else palette.accent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (serverState.isRunning) "快传服务已就绪" else "开启局域网快传",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = if (serverState.isRunning) {
+                                "在 Mac Safari/Chrome 或 Windows Edge/Chrome 输入下方地址"
+                            } else {
+                                "确保手机与 Mac / Windows 处于同一 Wi-Fi 或连接手机热点"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                }
+
+                if (serverState.isRunning) {
+                    Spacer(Modifier.height(14.dp))
+                    val primaryUrl = serverState.urls.firstOrNull()
+                    if (primaryUrl != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.accentSoft.copy(alpha = 0.55f))
+                                .clickable {
+                                    clipboardManager.setText(AnnotatedString(primaryUrl))
+                                    onCopiedToast("已复制访问地址：$primaryUrl")
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = primaryUrl,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accent
+                                )
+                                if (serverState.urls.size > 1) {
+                                    Text(
+                                        text = "备用地址：${serverState.urls.drop(1).joinToString(" · ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onRefreshIp, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新 IP", tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(primaryUrl))
+                                    onCopiedToast("已复制访问地址")
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "复制地址", tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.danger.copy(alpha = 0.1f))
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = serverState.error ?: "未检测到局域网 IP，请先连接 Wi-Fi 或开启个人热点",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.danger,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onRefreshIp) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新 IP", tint = palette.danger)
+                            }
+                        }
+                    }
+
+                    if (serverState.pinEnabled) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceSubtle)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("访问 PIN 验证码", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                Text(
+                                    text = serverState.pinCode.toCharArray().joinToString(" "),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.textPrimary
+                                )
+                            }
+                            OutlinedButton(onClick = onRegeneratePin, shape = RoundedCornerShape(10.dp)) {
+                                Text("更换 PIN")
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        if (serverState.isRunning) onStopServer() else onStartServer(shareWholeStorage)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (serverState.isRunning) palette.danger else palette.accent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (serverState.isRunning) "停止局域网快传服务" else "启动局域网快传服务",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Share Scope & Security Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surfaceElevated)
+                    .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("共享范围与安全", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                Text(
+                    text = "共享路径：${if (shareWholeStorage) primaryRootPath else currentFolderPath}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceSubtle)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val scopeOptions = buildList {
+                        if (canShareCurrentFolder) {
+                            add(false to "当前目录 ($currentFolderLabel)")
+                        }
+                        add(true to "全部内部存储")
+                    }
+                    scopeOptions.forEach { (whole, title) ->
+                        val active = shareWholeStorage == whole
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) palette.surfaceElevated else Color.Transparent)
+                                .clickable {
+                                    shareWholeStorage = whole
+                                    if (serverState.isRunning) onSwitchScope(whole)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) palette.accent else palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                LanToggleRow(
+                    title = "4 位 PIN 码访问保护",
+                    subtitle = "防止公共 Wi-Fi 他人访问（关闭后可免密直连）",
+                    checked = serverState.pinEnabled,
+                    onCheckedChange = onTogglePin
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                LanToggleRow(
+                    title = "仅只读模式",
+                    subtitle = "开启后电脑端只能浏览和下载，禁止上传、改名或删除",
+                    checked = serverState.readOnly,
+                    onCheckedChange = onToggleReadOnly
+                )
+            }
+
+            // Bidirectional Clipboard Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surfaceElevated)
+                    .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("跨设备快传剪贴板", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                OutlinedTextField(
+                    value = clipDraft,
+                    onValueChange = { clipDraft = it },
+                    placeholder = { Text("输入链接或文本，Mac/Windows 网页端可一键拉取") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val pasted = clipboardManager.getText()?.text.orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                clipDraft = pasted
+                                onSendClipboard(pasted)
+                                onCopiedToast("已粘贴并同步到电脑端")
+                            } else {
+                                onCopiedToast("手机剪贴板为空")
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("粘贴发送")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (clipDraft.isNotEmpty()) {
+                                clipboardManager.setText(AnnotatedString(clipDraft))
+                                onCopiedToast("已复制到手机剪贴板")
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制内容")
+                    }
+                    Button(
+                        onClick = {
+                            onSendClipboard(clipDraft)
+                            onCopiedToast("已更新跨设备文本")
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("同步")
+                    }
+                }
+            }
+
+            // Live stats & recent activity log
+            if (serverState.isRunning || serverState.recentLogs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surfaceElevated)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("传输记录", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                        Text(
+                            text = "发 ${FileFormatters.formatSize(serverState.bytesSent)} · 收 ${FileFormatters.formatSize(serverState.bytesReceived)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                    if (serverState.recentLogs.isEmpty()) {
+                        Text(
+                            text = "等待 Mac / Windows 浏览器连接...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textMuted
+                        )
+                    } else {
+                        serverState.recentLogs.take(12).forEach { log ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = when (log.direction) {
+                                        LanTransferDirection.UPLOAD -> Icons.Rounded.ArrowDownward
+                                        LanTransferDirection.DOWNLOAD -> Icons.Rounded.ArrowUpward
+                                        LanTransferDirection.ACTION -> Icons.Rounded.Devices
+                                    },
+                                    contentDescription = null,
+                                    tint = when (log.direction) {
+                                        LanTransferDirection.UPLOAD -> palette.success
+                                        LanTransferDirection.DOWNLOAD -> palette.accent
+                                        LanTransferDirection.ACTION -> palette.textMuted
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = log.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${log.detail} · ${log.clientIp}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun LanToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+            Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

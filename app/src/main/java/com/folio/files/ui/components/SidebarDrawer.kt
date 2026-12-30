@@ -24,6 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.R
 import com.folio.files.data.AppThemeMode
+import com.folio.files.engine.TrashSummary
 import com.folio.files.model.FavoriteItem
 import com.folio.files.model.ShizukuStatus
 import com.folio.files.model.StorageVolumeInfo
@@ -66,10 +69,15 @@ fun SidebarDrawer(
     themeMode: AppThemeMode,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
+    isTrashMode: Boolean = false,
+    trashSummary: TrashSummary = TrashSummary(),
+    isLanServerRunning: Boolean = false,
     currentRefreshRateHz: Int = 60,
     maxRefreshRateHz: Int = 60,
     onNavigate: (String) -> Unit,
     onOpenRecents: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenLanTransfer: () -> Unit,
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit
@@ -136,7 +144,7 @@ fun SidebarDrawer(
             SectionHeader("存储位置")
 
             volumes.forEach { volume ->
-                val isSelected = !isUsageChartMode && !isRecentsMode && currentPath == volume.rootPath
+                val isSelected = !isUsageChartMode && !isRecentsMode && !isTrashMode && currentPath == volume.rootPath
                 VolumeCardRow(
                     volume = volume,
                     selected = isSelected,
@@ -145,6 +153,15 @@ fun SidebarDrawer(
             }
 
             Spacer(Modifier.height(4.dp))
+            DrawerNavItem(
+                icon = Icons.Rounded.Devices,
+                iconTint = if (isLanServerRunning) palette.success else Color(0xFF10B981),
+                label = "局域网快传",
+                badge = if (isLanServerRunning) "运行中" else "Mac/Win",
+                badgeColor = if (isLanServerRunning) palette.success else Color(0xFF10B981),
+                selected = false,
+                onClick = onOpenLanTransfer
+            )
             DrawerNavItem(
                 icon = Icons.Rounded.History,
                 iconTint = Color(0xFF0EA5E9),
@@ -160,6 +177,15 @@ fun SidebarDrawer(
                 badgeColor = Color(0xFF8B5CF6),
                 selected = isUsageChartMode,
                 onClick = { onOpenStorageAnalyzer(primaryRoot) }
+            )
+            DrawerNavItem(
+                icon = Icons.Rounded.DeleteOutline,
+                iconTint = Color(0xFFF59E0B),
+                label = "本地回收站",
+                badge = if (trashSummary.itemCount > 0) "${trashSummary.itemCount} 项" else "空",
+                badgeColor = if (trashSummary.itemCount > 0) Color(0xFFF59E0B) else palette.textMuted,
+                selected = isTrashMode,
+                onClick = onOpenTrash
             )
 
             Spacer(Modifier.height(10.dp))
