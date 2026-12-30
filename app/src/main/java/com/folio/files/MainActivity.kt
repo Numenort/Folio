@@ -1,0 +1,483 @@
+package com.folio.files
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.folio.files.model.DirectoryAccessState
+import com.folio.files.model.FileNode
+import com.folio.files.ui.components.AppSafPickerSheet
+import com.folio.files.ui.components.ClipboardFloatingPill
+import com.folio.files.ui.components.CreateActionFab
+import com.folio.files.ui.components.CreateNewMenuSheet
+import com.folio.files.ui.components.DeleteConfirmDialog
+import com.folio.files.ui.components.FileInspectorSheet
+import com.folio.files.ui.components.FileListContent
+import com.folio.files.ui.components.ItemContextMenuSheet
+import com.folio.files.ui.components.PathJumpDialog
+import com.folio.files.ui.components.QuickLookOverlay
+import com.folio.files.ui.components.SelectionActionDock
+import com.folio.files.ui.components.SidebarDrawer
+import com.folio.files.ui.components.SortAndViewBottomSheet
+import com.folio.files.ui.components.StorageDonutView
+import com.folio.files.ui.components.TextInputDialog
+import com.folio.files.ui.components.TopBrowserBar
+import com.folio.files.ui.theme.FolioTheme
+import com.folio.files.ui.viewmodel.FileBrowserViewModel
+import com.folio.files.ui.viewmodel.PreviewModalState
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: FileBrowserViewModel by viewModels()
+
+    private val legacyPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.onResumeRefresh()
+    }
+
+    private val safTreeLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri: Uri? = result.data?.data
+        if (result.resultCode == RESULT_OK && uri != null) {
+            viewModel.onSafTreeGranted(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        (application as FolioApplication).shizukuController.register()
+
+        setContent {
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            FolioTheme(themeMode = state.themeMode) {
+                FolioBrowserScreen(
+                    viewModel = viewModel,
+                    onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
+                    onLaunchSafTreePicker = ::launchSafTreePicker
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onResumeRefresh()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            (application as FolioApplication).shizukuController.unregister()
+        }
+        super.onDestroy()
+    }
+
+    private fun launchAllFilesPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            runCatching { startActivity(intent) }.onFailure {
+                runCatching { startActivity(fallback) }
+            }
+        } else {
+            legacyPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    private fun launchSafTreePicker(targetPath: String) {
+        val intent = viewModel.buildSafIntentForPath(targetPath)
+        runCatching { safTreeLauncher.launch(intent) }
+    }
+}
+
+@Composable
+private fun FolioBrowserScreen(
+    viewModel: FileBrowserViewModel,
+    onRequestAllFilesPermission: () -> Unit,
+    onLaunchSafTreePicker: (String) -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+
+    var showTabStrip by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
+    var showCreateMenu by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showNewFileDialog by remember { mutableStateOf(false) }
+    var showPathJumpDialog by remember { mutableStateOf(false) }
+    var showAppSafPicker by remember { mutableStateOf(false) }
+    var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
+    var renameTarget by remember { mutableStateOf<FileNode?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Restore scroll index cleanly when switching folders or tabs
+    LaunchedEffect(state.currentPath, state.activeTabId) {
+        val savedIndex = state.activeTab?.scrollIndexByPath?.get(state.currentPath) ?: 0
+        listState.scrollToItem(savedIndex.coerceAtLeast(0))
+        gridState.scrollToItem(savedIndex.coerceAtLeast(0))
+    }
+
+    val canHandleBack = drawerState.isOpen ||
+        state.previewState !is PreviewModalState.None ||
+        state.inspectorState != null ||
+        state.isSelectionMode ||
+        state.isSearchActive ||
+        state.isUsageChartMode ||
+        (state.activeTab?.backStack?.isNotEmpty() == true) ||
+        state.breadcrumbs.size > 1
+
+    BackHandler(enabled = canHandleBack) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else {
+            viewModel.handleBackPress()
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = state.previewState is PreviewModalState.None,
+        drawerContent = {
+            SidebarDrawer(
+                currentPath = state.currentPath,
+                volumes = state.volumes,
+                builtInShortcuts = state.builtInShortcuts,
+                customFavorites = state.customFavorites,
+                shizukuStatus = state.shizukuStatus,
+                themeMode = state.themeMode,
+                isUsageChartMode = state.isUsageChartMode,
+                onNavigate = { target ->
+                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                    viewModel.navigateTo(target)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenStorageAnalyzer = { rootPath ->
+                    viewModel.openUsageChartAt(rootPath)
+                    scope.launch { drawerState.close() }
+                },
+                onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
+                onThemeModeSelected = viewModel::setThemeMode
+            )
+        }
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Scaffold(
+                topBar = {
+                    TopBrowserBar(
+                        breadcrumbs = state.breadcrumbs,
+                        tabs = state.tabs,
+                        activeTabId = state.activeTabId,
+                        isSearchActive = state.isSearchActive,
+                        searchQuery = state.searchQuery,
+                        isDeepSearch = state.isDeepSearch,
+                        isSearchingDeep = state.isSearchingDeep,
+                        itemCount = state.items.size,
+                        transferTask = state.transferTask,
+                        showTabStrip = showTabStrip,
+                        isUsageChartMode = state.isUsageChartMode,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onBreadcrumbClick = { path ->
+                            viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                            viewModel.navigateTo(path)
+                        },
+                        onBreadcrumbLongClick = { showPathJumpDialog = true },
+                        onToggleSearch = viewModel::setSearchActive,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onToggleDeepSearch = viewModel::setDeepSearch,
+                        onOpenSortSheet = { showSortSheet = true },
+                        onToggleUsageChart = viewModel::toggleUsageChartMode,
+                        onToggleTabStrip = {
+                            if (state.tabs.size == 1 && !showTabStrip) {
+                                showTabStrip = true
+                            } else {
+                                showTabStrip = !showTabStrip
+                            }
+                        },
+                        onSwitchTab = { tabId ->
+                            viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                            viewModel.switchTab(tabId)
+                        },
+                        onCloseTab = viewModel::closeTab,
+                        onAddTab = { viewModel.openNewTab() },
+                        onCancelTransfer = viewModel::cancelActiveTransfer
+                    )
+                },
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.padding(bottom = if (state.isSelectionMode || state.clipboard != null) 88.dp else 16.dp)
+                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    val bottomSpace = when {
+                        state.isSelectionMode -> 136
+                        state.clipboard != null -> 96
+                        else -> 88
+                    }
+
+                    if (state.isUsageChartMode) {
+                        StorageDonutView(
+                            currentTitle = state.breadcrumbs.lastOrNull()?.label ?: "内部存储",
+                            canNavigateUp = state.breadcrumbs.size > 1,
+                            accessState = state.accessState,
+                            analysis = state.storageAnalysis,
+                            onSliceClick = viewModel::onUsageSliceClick,
+                            onItemClick = viewModel::onUsageItemClick,
+                            onItemLongClick = { node -> contextMenuNode = node },
+                            onNavigateUp = { viewModel.navigateUp() },
+                            onForceRefresh = { viewModel.analyzeCurrentDirectory(forceRefresh = true) },
+                            onCloseChartMode = { viewModel.setUsageChartMode(false) }
+                        )
+                    } else {
+                        FileListContent(
+                            currentPath = state.currentPath,
+                            items = state.items,
+                            selectedPaths = state.selectedPaths,
+                            viewDensity = state.viewDensity,
+                            isLoading = state.isLoading,
+                            isDeepSearch = state.isSearchActive && state.isDeepSearch,
+                            accessState = state.accessState,
+                            shizukuStatus = state.shizukuStatus,
+                            listState = listState,
+                            gridState = gridState,
+                            bottomPaddingDp = bottomSpace,
+                            onRefresh = { viewModel.refreshCurrentDirectory(forceReload = true) },
+                            onItemClick = { node ->
+                                if (node.isDirectory && !state.isSelectionMode) {
+                                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                                }
+                                viewModel.onFileClicked(node)
+                            },
+                            onItemLongClick = { node -> viewModel.toggleSelect(node.path) },
+                            onIconClick = { node -> viewModel.toggleSelect(node.path) },
+                            onItemMenuClick = { node -> contextMenuNode = node },
+                            onRequestAllFilesPermission = onRequestAllFilesPermission,
+                            onOpenAppSafPicker = { showAppSafPicker = true },
+                            onRequestDirectSafGrant = { onLaunchSafTreePicker(state.currentPath) },
+                            onRequestShizuku = viewModel::requestShizukuPermission
+                        )
+                    }
+
+                    SelectionActionDock(
+                        selectedCount = state.selectedPaths.size,
+                        canRenameSingle = state.selectedPaths.size == 1,
+                        onSelectAll = viewModel::selectAll,
+                        onClearSelection = viewModel::clearSelection,
+                        onCopy = viewModel::copySelected,
+                        onCut = viewModel::cutSelected,
+                        onRename = { renameTarget = viewModel.getSelectedNodes().firstOrNull() },
+                        onDelete = { deleteTargets = viewModel.getSelectedNodes() },
+                        onShare = viewModel::shareSelected,
+                        onInspect = { viewModel.getSelectedNodes().firstOrNull()?.let(viewModel::openInspector) },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+
+                    ClipboardFloatingPill(
+                        clipboard = state.clipboard,
+                        visible = !state.isSelectionMode &&
+                            !state.isUsageChartMode &&
+                            state.accessState == DirectoryAccessState.ACCESSIBLE,
+                        onPaste = viewModel::pasteIntoCurrentDir,
+                        onClear = viewModel::clearClipboard,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+
+                    CreateActionFab(
+                        visible = !state.isSelectionMode &&
+                            !state.isUsageChartMode &&
+                            state.clipboard == null &&
+                            state.accessState == DirectoryAccessState.ACCESSIBLE,
+                        onClick = { showCreateMenu = true },
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
+
+            // Full-screen Quick Look preview overlay (Images & Streaming Text/Code)
+            QuickLookOverlay(
+                state = state.previewState,
+                onClose = viewModel::closePreview,
+                onOpenExternally = viewModel::openExternally,
+                onLoadMoreText = viewModel::loadMoreTextPreview
+            )
+        }
+    }
+
+    if (showSortSheet) {
+        SortAndViewBottomSheet(
+            sortConfig = state.sortConfig,
+            viewDensity = state.viewDensity,
+            onUpdateSort = viewModel::updateSortConfig,
+            onSelectDensity = viewModel::setViewDensity,
+            onDismiss = { showSortSheet = false }
+        )
+    }
+
+    if (showCreateMenu) {
+        CreateNewMenuSheet(
+            onNewFolder = { showNewFolderDialog = true },
+            onNewFile = { showNewFileDialog = true },
+            onDismiss = { showCreateMenu = false }
+        )
+    }
+
+    if (showNewFolderDialog) {
+        TextInputDialog(
+            title = "新建文件夹",
+            initialValue = "",
+            placeholder = "输入文件夹名称",
+            confirmLabel = "创建",
+            onConfirm = viewModel::createNewFolder,
+            onDismiss = { showNewFolderDialog = false }
+        )
+    }
+
+    if (showNewFileDialog) {
+        TextInputDialog(
+            title = "新建空白文件",
+            initialValue = "",
+            placeholder = "例如 notes.txt",
+            confirmLabel = "创建",
+            onConfirm = viewModel::createNewFile,
+            onDismiss = { showNewFileDialog = false }
+        )
+    }
+
+    if (showPathJumpDialog) {
+        PathJumpDialog(
+            currentPath = state.currentPath,
+            onJump = { path -> viewModel.navigateTo(path) },
+            onCopiedToast = { scope.launch { snackbarHostState.showSnackbar("已复制路径") } },
+            onDismiss = { showPathJumpDialog = false }
+        )
+    }
+
+    if (showAppSafPicker) {
+        AppSafPickerSheet(
+            currentPath = state.currentPath,
+            apps = state.installedAppsForSaf,
+            isLoading = state.isLoadingInstalledApps,
+            onLoadApps = viewModel::loadInstalledAppsForSaf,
+            onPickAppPath = { appDirPath -> onLaunchSafTreePicker(appDirPath) },
+            onDismiss = { showAppSafPicker = false }
+        )
+    }
+
+    contextMenuNode?.let { node ->
+        ItemContextMenuSheet(
+            node = node,
+            isPinned = viewModel.isPinnedFavorite(node.path),
+            onOpenInNewTab = { viewModel.openNewTab(node.path) },
+            onOpenExternally = { viewModel.openExternally(node) },
+            onCopy = {
+                viewModel.clearSelection()
+                viewModel.toggleSelect(node.path)
+                viewModel.copySelected()
+            },
+            onCut = {
+                viewModel.clearSelection()
+                viewModel.toggleSelect(node.path)
+                viewModel.cutSelected()
+            },
+            onRename = { renameTarget = node },
+            onShare = {
+                viewModel.clearSelection()
+                viewModel.toggleSelect(node.path)
+                viewModel.shareSelected()
+            },
+            onTogglePin = { viewModel.togglePinFavorite(node.path, node.appLabel ?: node.name) },
+            onInspect = { viewModel.openInspector(node) },
+            onDelete = { deleteTargets = listOf(node) },
+            onDismiss = { contextMenuNode = null }
+        )
+    }
+
+    renameTarget?.let { node ->
+        TextInputDialog(
+            title = "重命名",
+            initialValue = node.name,
+            placeholder = "输入新名称",
+            confirmLabel = "重命名",
+            selectStemBeforeExtension = !node.isDirectory,
+            onConfirm = { newName -> viewModel.renameNode(node, newName) },
+            onDismiss = { renameTarget = null }
+        )
+    }
+
+    deleteTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            DeleteConfirmDialog(
+                count = targets.size,
+                firstName = targets.first().name,
+                onConfirm = { viewModel.deleteNodes(targets) },
+                onDismiss = { deleteTargets = null }
+            )
+        }
+    }
+
+    state.inspectorState?.let { inspector ->
+        FileInspectorSheet(
+            state = inspector,
+            onComputeChecksums = viewModel::computeInspectorChecksums,
+            onCopiedToast = { scope.launch { snackbarHostState.showSnackbar("已复制到剪贴板") } },
+            onDismiss = viewModel::closeInspector
+        )
+    }
+}

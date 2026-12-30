@@ -1,0 +1,773 @@
+package com.folio.files.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.folio.files.model.DirectoryAccessState
+import com.folio.files.model.FileNode
+import com.folio.files.model.ShizukuStatus
+import com.folio.files.model.ViewDensity
+import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.util.FileFormatters
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@Composable
+fun FileListContent(
+    currentPath: String,
+    items: List<FileNode>,
+    selectedPaths: Set<String>,
+    viewDensity: ViewDensity,
+    isLoading: Boolean,
+    isDeepSearch: Boolean,
+    accessState: DirectoryAccessState,
+    shizukuStatus: ShizukuStatus,
+    listState: LazyListState,
+    gridState: LazyGridState,
+    bottomPaddingDp: Int,
+    onRefresh: () -> Unit,
+    onItemClick: (FileNode) -> Unit,
+    onItemLongClick: (FileNode) -> Unit,
+    onIconClick: (FileNode) -> Unit,
+    onItemMenuClick: (FileNode) -> Unit,
+    onRequestAllFilesPermission: () -> Unit,
+    onOpenAppSafPicker: () -> Unit,
+    onRequestDirectSafGrant: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+
+    when (accessState) {
+        DirectoryAccessState.NEEDS_STORAGE_PERMISSION -> {
+            StoragePermissionPrompt(
+                onRequestPermission = onRequestAllFilesPermission,
+                modifier = modifier
+            )
+            return
+        }
+        DirectoryAccessState.NEEDS_RESTRICTED_ACCESS -> {
+            RestrictedDirectoryPrompt(
+                currentPath = currentPath,
+                shizukuStatus = shizukuStatus,
+                onOpenAppSafPicker = onOpenAppSafPicker,
+                onRequestDirectSafGrant = onRequestDirectSafGrant,
+                onRequestShizuku = onRequestShizuku,
+                modifier = modifier
+            )
+            return
+        }
+        else -> Unit
+    }
+
+    PullToRefreshBox(
+        isRefreshing = isLoading && items.isNotEmpty(),
+        onRefresh = onRefresh,
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+    ) {
+        if (isLoading && items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    strokeWidth = 2.5.dp,
+                    color = palette.accent
+                )
+            }
+        } else if (items.isEmpty()) {
+            EmptyFolderState(
+                isSearch = isDeepSearch,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                when (viewDensity) {
+                    ViewDensity.GRID -> {
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(3),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) 8.dp else 12.dp,
+                                bottom = bottomPaddingDp.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) {
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                                    PartialSafBanner(
+                                        count = items.size,
+                                        onOpenAppSafPicker = onOpenAppSafPicker,
+                                        onRequestDirectSafGrant = onRequestDirectSafGrant
+                                    )
+                                }
+                            }
+                            items(
+                                items = items,
+                                key = { it.path },
+                                contentType = { if (it.isDirectory) "dir_grid" else "file_grid" }
+                            ) { node ->
+                                FileGridCell(
+                                    node = node,
+                                    isSelected = node.path in selectedPaths,
+                                    onClick = { onItemClick(node) },
+                                    onLongClick = { onItemLongClick(node) }
+                                )
+                            }
+                        }
+                    }
+                    ViewDensity.COMFORTABLE, ViewDensity.COMPACT -> {
+                        val compact = viewDensity == ViewDensity.COMPACT
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                top = 6.dp,
+                                bottom = bottomPaddingDp.dp
+                            ),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) {
+                                item(key = "__partial_saf_banner__", contentType = "banner") {
+                                    PartialSafBanner(
+                                        count = items.size,
+                                        onOpenAppSafPicker = onOpenAppSafPicker,
+                                        onRequestDirectSafGrant = onRequestDirectSafGrant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            items(
+                                items = items,
+                                key = { it.path },
+                                contentType = { if (it.isDirectory) "dir" else "file" }
+                            ) { node ->
+                                FileListRow(
+                                    node = node,
+                                    isSelected = node.path in selectedPaths,
+                                    compact = compact,
+                                    showParentSubpath = isDeepSearch,
+                                    onClick = { onItemClick(node) },
+                                    onLongClick = { onItemLongClick(node) },
+                                    onIconClick = { onIconClick(node) },
+                                    onMenuClick = { onItemMenuClick(node) }
+                                )
+                            }
+                        }
+
+                        // Curved-screen-safe fast scroller for large folders (> 35 items)
+                        if (items.size > 35) {
+                            FastScrollerOverlay(
+                                listState = listState,
+                                totalItems = items.size,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(top = 12.dp, bottom = (bottomPaddingDp + 8).dp, end = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileListRow(
+    node: FileNode,
+    isSelected: Boolean,
+    compact: Boolean,
+    showParentSubpath: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onIconClick: () -> Unit,
+    onMenuClick: () -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    val iconSize = if (compact) 34.dp else 42.dp
+    val verticalPad = if (compact) 7.dp else 10.dp
+    val rowBg = if (isSelected) palette.accentSoft.copy(alpha = 0.55f) else palette.surfaceElevated
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+                .padding(start = 14.dp, end = 6.dp, top = verticalPad, bottom = verticalPad),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Tapping icon directly toggles quick selection without waiting for long-press
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(11.dp))
+                    .clickable(onClick = onIconClick)
+                    .alpha(if (node.isHidden && !isSelected) 0.62f else 1f)
+            ) {
+                FileIconBadge(
+                    node = node,
+                    isSelected = isSelected,
+                    size = iconSize
+                )
+            }
+
+            Spacer(Modifier.width(13.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmartFileNameText(
+                        name = node.name,
+                        isDirectory = node.isDirectory,
+                        isHidden = node.isHidden,
+                        compact = compact,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (node.appLabel != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = node.appLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
+
+                val metaText = remember(node.size, node.lastModified, node.isDirectory, showParentSubpath, node.parentPath) {
+                    val parts = ArrayList<String>(3)
+                    if (!node.isDirectory && node.size >= 0L) {
+                        parts.add(FileFormatters.formatSize(node.size))
+                    } else if (node.isDirectory && node.childCount >= 0) {
+                        parts.add("${node.childCount} 项")
+                    }
+                    val date = FileFormatters.formatRelativeDate(node.lastModified)
+                    if (date.isNotEmpty()) parts.add(date)
+                    if (showParentSubpath) {
+                        parts.add(node.parentPath.substringAfterLast('/'))
+                    }
+                    parts.joinToString(" · ")
+                }
+
+                if (metaText.isNotEmpty()) {
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onMenuClick,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "更多操作",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = if (compact) 61.dp else 69.dp),
+            thickness = 0.5.dp,
+            color = palette.hairline
+        )
+    }
+}
+
+/**
+ * Preserves the file extension (e.g. ".pdf", ".mp4") even on very long filenames,
+ * just like macOS Finder and Windows Explorer.
+ */
+@Composable
+private fun SmartFileNameText(
+    name: String,
+    isDirectory: Boolean,
+    isHidden: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    val textColor = if (isHidden) palette.textSecondary else palette.textPrimary
+    val style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+    val dotIdx = if (isDirectory) -1 else name.lastIndexOf('.')
+
+    if (dotIdx <= 0 || dotIdx >= name.length - 1 || name.length - dotIdx > 8) {
+        Text(
+            text = name,
+            style = style,
+            fontWeight = if (isDirectory) FontWeight.Medium else FontWeight.Normal,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+    } else {
+        val stem = name.substring(0, dotIdx)
+        val ext = name.substring(dotIdx)
+        Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stem,
+                style = style,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = ext,
+                style = style,
+                color = palette.textSecondary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileGridCell(
+    node: FileNode,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) palette.accentSoft.copy(alpha = 0.7f) else palette.surfaceElevated)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            FileIconBadge(
+                node = node,
+                isSelected = isSelected,
+                size = 64.dp
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = node.appLabel ?: node.name,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun FastScrollerOverlay(
+    listState: LazyListState,
+    totalItems: Int,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    val scope = rememberCoroutineScope()
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    val scrollFraction by remember(totalItems) {
+        derivedStateOf {
+            if (totalItems <= 1) 0f
+            else (listState.firstVisibleItemIndex.toFloat() / (totalItems - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+        }
+    }
+    val thumbHeightPx = 110f
+
+    Box(
+        modifier = modifier
+            .width(24.dp)
+            .fillMaxHeight()
+            .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .pointerInput(totalItems) {
+                detectVerticalDragGestures { change, _ ->
+                    change.consume()
+                    val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+                    val fraction = ((change.position.y - thumbHeightPx / 2f) / usable).coerceIn(0f, 1f)
+                    val targetIdx = (fraction * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+                    scope.launch {
+                        listState.scrollToItem(targetIdx)
+                    }
+                }
+            },
+        contentAlignment = Alignment.TopEnd
+    ) {
+        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val yOffset = (scrollFraction * usable).roundToInt()
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(0, yOffset) }
+                .width(5.dp)
+                .height(42.dp)
+                .clip(CircleShape)
+                .background(palette.textMuted.copy(alpha = 0.45f))
+        )
+    }
+}
+
+@Composable
+private fun PartialSafBanner(
+    count: Int,
+    onOpenAppSafPicker: () -> Unit,
+    onRequestDirectSafGrant: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surfaceElevated)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.LockOpen,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "已授权 $count 个应用目录",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textPrimary
+            )
+            Text(
+                text = "点右侧可继续按应用添加授权",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textMuted
+            )
+        }
+        TextButton(onClick = onOpenAppSafPicker) {
+            Text("添加应用", color = palette.accent)
+        }
+        TextButton(onClick = onRequestDirectSafGrant) {
+            Text("整目录", color = palette.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun StoragePermissionPrompt(
+    onRequestPermission: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .padding(28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.surfaceElevated)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "需要所有文件访问权限",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Folio 仅访问你的本地存储与外置 SD 卡，不联网、不上传数据。授予「所有文件访问权限」后即可以桌面级速度管理所有文件。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onRequestPermission,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("前往系统设置授权")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestrictedDirectoryPrompt(
+    currentPath: String,
+    shizukuStatus: ShizukuStatus,
+    onOpenAppSafPicker: () -> Unit,
+    onRequestDirectSafGrant: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    val folderLabel = if (currentPath.contains("/obb")) "Android/obb" else "Android/data"
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.surfaceElevated)
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "访问 $folderLabel 目录",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = when (shizukuStatus) {
+                    ShizukuStatus.PERMISSION_REQUIRED ->
+                        "已检测到 Shizuku 服务正在运行！点击下方按钮完成授权，即可像普通文件夹一样高速浏览与管理 $folderLabel。"
+                    ShizukuStatus.CONNECTING ->
+                        "正在连接 Shizuku 文件服务，请稍候..."
+                    ShizukuStatus.ERROR ->
+                        "Shizuku 服务绑定失败，请确认 Shizuku 正在运行后点击重试。"
+                    ShizukuStatus.NOT_RUNNING ->
+                        "已检测到安装 Shizuku，但尚未收到运行中的服务连接。请先打开 Shizuku 确认服务状态为「正在运行」，再返回此页面。"
+                    else ->
+                        "Android 11+ 系统对应用私有目录启用了隔离保护。Android 14/15 推荐通过 Shizuku 无线调试解锁完整读写；旧版系统也可尝试使用系统 SAF 授权。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+
+            when (shizukuStatus) {
+                ShizukuStatus.PERMISSION_REQUIRED -> {
+                    Button(
+                        onClick = onRequestShizuku,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("一键授权 Shizuku 访问")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenAppSafPicker,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("改用 SAF 按应用授权", color = palette.textPrimary)
+                    }
+                }
+                ShizukuStatus.CONNECTING -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = palette.accent
+                    )
+                }
+                ShizukuStatus.NOT_RUNNING, ShizukuStatus.ERROR -> {
+                    Button(
+                        onClick = onRequestShizuku,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (shizukuStatus == ShizukuStatus.ERROR) "重新连接 Shizuku 服务"
+                            else "打开 Shizuku 检查服务"
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenAppSafPicker,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("按应用授权子目录（SAF）", color = palette.textPrimary)
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = onOpenAppSafPicker,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("按应用授权子目录（SAF）")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onRequestDirectSafGrant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("尝试直接授权整个 $folderLabel", color = palette.textPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFolderState(
+    isSearch: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.FolderOpen,
+            contentDescription = null,
+            tint = palette.textMuted.copy(alpha = 0.6f),
+            modifier = Modifier.size(46.dp)
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (isSearch) "未找到匹配的文件" else "此文件夹为空",
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.textMuted
+        )
+    }
+}

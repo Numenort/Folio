@@ -1,0 +1,95 @@
+package com.folio.files.data
+
+import android.content.Context
+import com.folio.files.model.FavoriteItem
+import com.folio.files.model.SortConfig
+import com.folio.files.model.SortDirection
+import com.folio.files.model.SortField
+import com.folio.files.model.ViewDensity
+
+enum class AppThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+    OLED_BLACK
+}
+
+class FolioPreferences(context: Context) {
+
+    private val prefs = context.getSharedPreferences("folio_prefs", Context.MODE_PRIVATE)
+
+    fun loadSortConfig(): SortConfig {
+        val field = runCatching {
+            SortField.valueOf(prefs.getString(KEY_SORT_FIELD, SortField.NAME.name)!!)
+        }.getOrDefault(SortField.NAME)
+        val dir = runCatching {
+            SortDirection.valueOf(prefs.getString(KEY_SORT_DIR, SortDirection.ASC.name)!!)
+        }.getOrDefault(SortDirection.ASC)
+        return SortConfig(
+            field = field,
+            direction = dir,
+            foldersFirst = prefs.getBoolean(KEY_FOLDERS_FIRST, true),
+            showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
+        )
+    }
+
+    fun saveSortConfig(config: SortConfig) {
+        prefs.edit()
+            .putString(KEY_SORT_FIELD, config.field.name)
+            .putString(KEY_SORT_DIR, config.direction.name)
+            .putBoolean(KEY_FOLDERS_FIRST, config.foldersFirst)
+            .putBoolean(KEY_SHOW_HIDDEN, config.showHidden)
+            .apply()
+    }
+
+    fun loadViewDensity(): ViewDensity {
+        return runCatching {
+            ViewDensity.valueOf(prefs.getString(KEY_VIEW_DENSITY, ViewDensity.COMFORTABLE.name)!!)
+        }.getOrDefault(ViewDensity.COMFORTABLE)
+    }
+
+    fun saveViewDensity(density: ViewDensity) {
+        prefs.edit().putString(KEY_VIEW_DENSITY, density.name).apply()
+    }
+
+    fun loadThemeMode(): AppThemeMode {
+        return runCatching {
+            AppThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name)!!)
+        }.getOrDefault(AppThemeMode.SYSTEM)
+    }
+
+    fun saveThemeMode(mode: AppThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun loadCustomFavorites(): List<FavoriteItem> {
+        val raw = prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty()
+        return raw.mapNotNull { entry ->
+            val sep = entry.indexOf('|')
+            if (sep <= 0) null
+            else FavoriteItem(
+                path = entry.substring(0, sep),
+                label = entry.substring(sep + 1),
+                isBuiltIn = false
+            )
+        }.sortedBy { it.label.lowercase() }
+    }
+
+    fun saveCustomFavorites(items: List<FavoriteItem>) {
+        val encoded = items
+            .filterNot { it.isBuiltIn }
+            .map { "${it.path}|${it.label}" }
+            .toSet()
+        prefs.edit().putStringSet(KEY_FAVORITES, encoded).apply()
+    }
+
+    companion object {
+        private const val KEY_SORT_FIELD = "sort_field"
+        private const val KEY_SORT_DIR = "sort_dir"
+        private const val KEY_FOLDERS_FIRST = "folders_first"
+        private const val KEY_SHOW_HIDDEN = "show_hidden"
+        private const val KEY_VIEW_DENSITY = "view_density"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_FAVORITES = "custom_favorites"
+    }
+}
