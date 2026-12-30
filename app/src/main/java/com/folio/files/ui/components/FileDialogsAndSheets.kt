@@ -26,12 +26,14 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tab
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -235,6 +237,9 @@ fun ItemContextMenuSheet(
     isPinned: Boolean,
     onOpenInNewTab: () -> Unit,
     onOpenExternally: () -> Unit,
+    onBrowseZip: () -> Unit,
+    onExtractZip: () -> Unit,
+    onCompressZip: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
     onRename: () -> Unit,
@@ -293,12 +298,23 @@ fun ItemContextMenuSheet(
                     onDismiss(); onTogglePin()
                 }
             } else {
+                if (node.extension == "zip") {
+                    ContextMenuRow(Icons.Rounded.FolderZip, "免解压浏览内容", palette.accent) {
+                        onDismiss(); onBrowseZip()
+                    }
+                    ContextMenuRow(Icons.Rounded.Unarchive, "解压到同名文件夹", palette.textPrimary) {
+                        onDismiss(); onExtractZip()
+                    }
+                }
                 ContextMenuRow(Icons.AutoMirrored.Rounded.OpenInNew, "用其他应用打开", palette.textPrimary) {
                     onDismiss(); onOpenExternally()
                 }
                 ContextMenuRow(Icons.Rounded.Share, "分享文件", palette.textPrimary) {
                     onDismiss(); onShare()
                 }
+            }
+            ContextMenuRow(Icons.Rounded.FolderZip, "打包压缩为 ZIP", palette.textPrimary) {
+                onDismiss(); onCompressZip()
             }
             ContextMenuRow(Icons.Rounded.ContentCopy, "复制", palette.textPrimary) {
                 onDismiss(); onCopy()

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
@@ -64,9 +65,11 @@ fun SidebarDrawer(
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
     isUsageChartMode: Boolean,
+    isRecentsMode: Boolean = false,
     currentRefreshRateHz: Int = 60,
     maxRefreshRateHz: Int = 60,
     onNavigate: (String) -> Unit,
+    onOpenRecents: () -> Unit,
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit
@@ -133,7 +136,7 @@ fun SidebarDrawer(
             SectionHeader("存储位置")
 
             volumes.forEach { volume ->
-                val isSelected = !isUsageChartMode && currentPath == volume.rootPath
+                val isSelected = !isUsageChartMode && !isRecentsMode && currentPath == volume.rootPath
                 VolumeCardRow(
                     volume = volume,
                     selected = isSelected,
@@ -143,10 +146,17 @@ fun SidebarDrawer(
 
             Spacer(Modifier.height(4.dp))
             DrawerNavItem(
+                icon = Icons.Rounded.History,
+                iconTint = Color(0xFF0EA5E9),
+                label = "最近文件",
+                selected = isRecentsMode,
+                onClick = onOpenRecents
+            )
+            DrawerNavItem(
                 icon = Icons.Rounded.DonutLarge,
                 iconTint = Color(0xFF8B5CF6),
-                label = "空间占用圆环",
-                badge = "分析",
+                label = "空间分析",
+                badge = "圆环/大文件",
                 badgeColor = Color(0xFF8B5CF6),
                 selected = isUsageChartMode,
                 onClick = { onOpenStorageAnalyzer(primaryRoot) }

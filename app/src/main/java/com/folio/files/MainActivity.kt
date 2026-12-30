@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -36,22 +37,28 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
+import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.AnalyticsTabStrip
 import com.folio.files.ui.components.AppSafPickerSheet
 import com.folio.files.ui.components.ClipboardFloatingPill
 import com.folio.files.ui.components.CreateActionFab
 import com.folio.files.ui.components.CreateNewMenuSheet
 import com.folio.files.ui.components.DeleteConfirmDialog
+import com.folio.files.ui.components.DuplicateFilesView
 import com.folio.files.ui.components.FileInspectorSheet
 import com.folio.files.ui.components.FileListContent
 import com.folio.files.ui.components.ItemContextMenuSheet
+import com.folio.files.ui.components.LargeFilesView
 import com.folio.files.ui.components.PathJumpDialog
 import com.folio.files.ui.components.QuickLookOverlay
+import com.folio.files.ui.components.RecentsFilesView
 import com.folio.files.ui.components.SelectionActionDock
 import com.folio.files.ui.components.SidebarDrawer
 import com.folio.files.ui.components.SortAndViewBottomSheet
 import com.folio.files.ui.components.StorageDonutView
 import com.folio.files.ui.components.TextInputDialog
 import com.folio.files.ui.components.TopBrowserBar
+import com.folio.files.ui.components.ZipBrowserOverlay
 import com.folio.files.ui.theme.FolioTheme
 import com.folio.files.ui.viewmodel.FileBrowserViewModel
 import com.folio.files.ui.viewmodel.PreviewModalState
@@ -177,6 +184,7 @@ private fun FolioBrowserScreen(
     var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
     var renameTarget by remember { mutableStateOf<FileNode?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var compressTargets by remember { mutableStateOf<List<FileNode>?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { msg ->
@@ -193,9 +201,11 @@ private fun FolioBrowserScreen(
 
     val canHandleBack = drawerState.isOpen ||
         state.previewState !is PreviewModalState.None ||
+        state.zipBrowserState != null ||
         state.inspectorState != null ||
         state.isSelectionMode ||
         state.isSearchActive ||
+        state.isRecentsMode ||
         state.isUsageChartMode ||
         (state.activeTab?.backStack?.isNotEmpty() == true) ||
         state.breadcrumbs.size > 1
@@ -210,7 +220,7 @@ private fun FolioBrowserScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = state.previewState is PreviewModalState.None,
+        gesturesEnabled = state.previewState is PreviewModalState.None && state.zipBrowserState == null,
         drawerContent = {
             SidebarDrawer(
                 currentPath = state.currentPath,
@@ -220,11 +230,16 @@ private fun FolioBrowserScreen(
                 shizukuStatus = state.shizukuStatus,
                 themeMode = state.themeMode,
                 isUsageChartMode = state.isUsageChartMode,
+                isRecentsMode = state.isRecentsMode,
                 currentRefreshRateHz = currentRefreshRateHz,
                 maxRefreshRateHz = maxRefreshRateHz,
                 onNavigate = { target ->
                     viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
                     viewModel.navigateTo(target)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenRecents = {
+                    viewModel.setRecentsMode(true)
                     scope.launch { drawerState.close() }
                 },
                 onOpenStorageAnalyzer = { rootPath ->
@@ -247,10 +262,11 @@ private fun FolioBrowserScreen(
                         searchQuery = state.searchQuery,
                         isDeepSearch = state.isDeepSearch,
                         isSearchingDeep = state.isSearchingDeep,
-                        itemCount = state.items.size,
+                        itemCount = if (state.isRecentsMode) state.recentFiles.size else state.items.size,
                         transferTask = state.transferTask,
                         showTabStrip = showTabStrip,
                         isUsageChartMode = state.isUsageChartMode,
+                        isRecentsMode = state.isRecentsMode,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onBreadcrumbClick = { path ->
                             viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
@@ -296,19 +312,61 @@ private fun FolioBrowserScreen(
                         else -> 88
                     }
 
-                    if (state.isUsageChartMode) {
-                        StorageDonutView(
-                            currentTitle = state.breadcrumbs.lastOrNull()?.label ?: "内部存储",
-                            canNavigateUp = state.breadcrumbs.size > 1,
-                            accessState = state.accessState,
-                            analysis = state.storageAnalysis,
-                            onSliceClick = viewModel::onUsageSliceClick,
-                            onItemClick = viewModel::onUsageItemClick,
-                            onItemLongClick = { node -> contextMenuNode = node },
-                            onNavigateUp = { viewModel.navigateUp() },
-                            onForceRefresh = { viewModel.analyzeCurrentDirectory(forceRefresh = true) },
-                            onCloseChartMode = { viewModel.setUsageChartMode(false) }
+                    if (state.isRecentsMode) {
+                        RecentsFilesView(
+                            files = state.recentFiles,
+                            isLoading = state.isLoadingRecents,
+                            onRefresh = viewModel::loadRecentFiles,
+                            onFileClick = { node ->
+                                viewModel.onFileClicked(node, contextList = state.recentFiles)
+                            },
+                            onLocateFolder = viewModel::locateNodeFolder,
+                            onDeleteFile = { node -> deleteTargets = listOf(node) }
                         )
+                    } else if (state.isUsageChartMode) {
+                        Column(Modifier.fillMaxSize()) {
+                            AnalyticsTabStrip(
+                                selectedTab = state.analyticsSubTab,
+                                onSelectTab = viewModel::selectAnalyticsSubTab
+                            )
+                            Box(Modifier.weight(1f).fillMaxSize()) {
+                                when (state.analyticsSubTab) {
+                                    AnalyticsSubTab.DONUT -> StorageDonutView(
+                                        currentTitle = state.breadcrumbs.lastOrNull()?.label ?: "内部存储",
+                                        canNavigateUp = state.breadcrumbs.size > 1,
+                                        accessState = state.accessState,
+                                        analysis = state.storageAnalysis,
+                                        onSliceClick = viewModel::onUsageSliceClick,
+                                        onItemClick = viewModel::onUsageItemClick,
+                                        onItemLongClick = { node -> contextMenuNode = node },
+                                        onNavigateUp = { viewModel.navigateUp() },
+                                        onForceRefresh = { viewModel.analyzeCurrentDirectory(forceRefresh = true) },
+                                        onCloseChartMode = { viewModel.setUsageChartMode(false) }
+                                    )
+                                    AnalyticsSubTab.LARGE_FILES -> LargeFilesView(
+                                        files = state.largeFiles,
+                                        isScanning = state.isScanningLargeFiles,
+                                        onRescan = viewModel::scanLargeFiles,
+                                        onFileClick = { node ->
+                                            viewModel.onFileClicked(node, contextList = state.largeFiles)
+                                        },
+                                        onLocateFolder = viewModel::locateNodeFolder,
+                                        onDeleteFile = { node -> deleteTargets = listOf(node) }
+                                    )
+                                    AnalyticsSubTab.DUPLICATES -> DuplicateFilesView(
+                                        result = state.duplicateScanResult,
+                                        isScanning = state.isScanningDuplicates,
+                                        onRescan = viewModel::scanDuplicateFiles,
+                                        onFileClick = { node ->
+                                            val dupList = state.duplicateScanResult.groups.flatMap { it.files }
+                                            viewModel.onFileClicked(node, contextList = dupList)
+                                        },
+                                        onLocateFolder = viewModel::locateNodeFolder,
+                                        onDeleteNodes = { targets -> deleteTargets = targets }
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         val stableOnItemClick = remember(viewModel, listState) {
                             { node: FileNode -> viewModel.onFileClicked(node, listState.firstVisibleItemIndex) }
@@ -354,6 +412,7 @@ private fun FolioBrowserScreen(
                         onClearSelection = viewModel::clearSelection,
                         onCopy = viewModel::copySelected,
                         onCut = viewModel::cutSelected,
+                        onCompressZip = { compressTargets = viewModel.getSelectedNodes() },
                         onRename = { renameTarget = viewModel.getSelectedNodes().firstOrNull() },
                         onDelete = { deleteTargets = viewModel.getSelectedNodes() },
                         onShare = viewModel::shareSelected,
@@ -365,6 +424,7 @@ private fun FolioBrowserScreen(
                         clipboard = state.clipboard,
                         visible = !state.isSelectionMode &&
                             !state.isUsageChartMode &&
+                            !state.isRecentsMode &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onPaste = viewModel::pasteIntoCurrentDir,
                         onClear = viewModel::clearClipboard,
@@ -374,6 +434,7 @@ private fun FolioBrowserScreen(
                     CreateActionFab(
                         visible = !state.isSelectionMode &&
                             !state.isUsageChartMode &&
+                            !state.isRecentsMode &&
                             state.clipboard == null &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onClick = { showCreateMenu = true },
@@ -382,12 +443,26 @@ private fun FolioBrowserScreen(
                 }
             }
 
-            // Full-screen Quick Look preview overlay (Images & Streaming Text/Code)
+            // Zero-residue ZIP Archive Browser overlay (under QuickLook so in-ZIP images/text/PDF preview on top)
+            ZipBrowserOverlay(
+                state = state.zipBrowserState,
+                onClose = viewModel::closeZipBrowser,
+                onNavigateSubPath = viewModel::navigateZipSubPath,
+                onEntryClick = viewModel::onZipEntryClick,
+                onToggleSelectEntry = viewModel::toggleZipEntrySelection,
+                onExtractAll = { viewModel.extractActiveZip(onlySelected = false) },
+                onExtractSelected = { viewModel.extractActiveZip(onlySelected = true) }
+            )
+
+            // Full-screen Quick Look preview overlay (Swipeable Image Gallery, Native PDF, Editable Text/Code)
             QuickLookOverlay(
                 state = state.previewState,
                 onClose = viewModel::closePreview,
                 onOpenExternally = viewModel::openExternally,
-                onLoadMoreText = viewModel::loadMoreTextPreview
+                onShareNode = viewModel::shareNode,
+                onEnsureImageLoaded = viewModel::ensureImageLoaded,
+                onLoadMoreText = viewModel::loadMoreTextPreview,
+                onSaveText = viewModel::saveTextFile
             )
         }
     }
@@ -458,6 +533,9 @@ private fun FolioBrowserScreen(
             isPinned = viewModel.isPinnedFavorite(node.path),
             onOpenInNewTab = { viewModel.openNewTab(node.path) },
             onOpenExternally = { viewModel.openExternally(node) },
+            onBrowseZip = { viewModel.openZipBrowser(node) },
+            onExtractZip = { viewModel.extractZipNodeDirect(node) },
+            onCompressZip = { compressTargets = listOf(node) },
             onCopy = {
                 viewModel.clearSelection()
                 viewModel.toggleSelect(node.path)
@@ -491,6 +569,30 @@ private fun FolioBrowserScreen(
             onConfirm = { newName -> viewModel.renameNode(node, newName) },
             onDismiss = { renameTarget = null }
         )
+    }
+
+    compressTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            val defaultZipName = if (targets.size == 1) {
+                val stem = if (targets.first().isDirectory) {
+                    targets.first().name
+                } else {
+                    targets.first().name.substringBeforeLast('.').ifBlank { targets.first().name }
+                }
+                "$stem.zip"
+            } else {
+                "Folio_打包_${targets.size}项.zip"
+            }
+            TextInputDialog(
+                title = "打包为 ZIP 压缩包",
+                initialValue = defaultZipName,
+                placeholder = "输入压缩包名称（如 backup.zip）",
+                confirmLabel = "开始打包",
+                selectStemBeforeExtension = true,
+                onConfirm = { archiveName -> viewModel.compressNodesToZip(targets, archiveName) },
+                onDismiss = { compressTargets = null }
+            )
+        }
     }
 
     deleteTargets?.let { targets ->

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
@@ -58,6 +59,7 @@ fun SelectionActionDock(
     onClearSelection: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
+    onCompressZip: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onShare: () -> Unit,
@@ -125,6 +127,7 @@ fun SelectionActionDock(
                 ) {
                     DockActionItem(Icons.Rounded.ContentCopy, "复制", palette.textPrimary, onCopy)
                     DockActionItem(Icons.Rounded.ContentCut, "剪切", palette.textPrimary, onCut)
+                    DockActionItem(Icons.Rounded.FolderZip, "压缩", palette.textPrimary, onCompressZip)
                     if (canRenameSingle) {
                         DockActionItem(Icons.Rounded.DriveFileRenameOutline, "重命名", palette.textPrimary, onRename)
                         DockActionItem(Icons.Rounded.Info, "属性", palette.textPrimary, onInspect)

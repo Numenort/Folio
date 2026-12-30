@@ -72,6 +72,7 @@ fun TopBrowserBar(
     transferTask: TransferTask?,
     showTabStrip: Boolean,
     isUsageChartMode: Boolean,
+    isRecentsMode: Boolean = false,
     onOpenDrawer: () -> Unit,
     onBreadcrumbClick: (String) -> Unit,
     onBreadcrumbLongClick: () -> Unit,
@@ -126,20 +127,20 @@ fun TopBrowserBar(
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .combinedClickable(
-                            onClick = onBreadcrumbLongClick,
-                            onLongClick = onBreadcrumbLongClick
+                            onClick = { if (!isRecentsMode) onBreadcrumbLongClick() },
+                            onLongClick = { if (!isRecentsMode) onBreadcrumbLongClick() }
                         )
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = breadcrumbs.lastOrNull()?.label ?: "Folio",
+                        text = if (isRecentsMode) "最近文件" else (breadcrumbs.lastOrNull()?.label ?: "Folio"),
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "$itemCount 项",
+                        text = if (isRecentsMode) "按修改时间排序 · $itemCount 项" else "$itemCount 项",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textMuted,
                         maxLines = 1
@@ -199,11 +200,13 @@ fun TopBrowserBar(
             }
 
             // Desktop-style horizontal Breadcrumb Bar
-            BreadcrumbStrip(
-                breadcrumbs = breadcrumbs,
-                onSegmentClick = onBreadcrumbClick,
-                onLongClick = onBreadcrumbLongClick
-            )
+            if (!isRecentsMode) {
+                BreadcrumbStrip(
+                    breadcrumbs = breadcrumbs,
+                    onSegmentClick = onBreadcrumbClick,
+                    onLongClick = onBreadcrumbLongClick
+                )
+            }
         }
 
         // Collapsible multi-tab strip (always shown when >=2 tabs or user toggled)

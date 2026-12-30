@@ -11,8 +11,12 @@ import androidx.lifecycle.viewModelScope
 import com.folio.files.FolioApplication
 import com.folio.files.data.AppThemeMode
 import com.folio.files.engine.ChecksumResult
+import com.folio.files.engine.DuplicateScanResult
 import com.folio.files.engine.NaturalSortComparator
 import com.folio.files.engine.PathRouter
+import com.folio.files.engine.StorageInsightsEngine
+import com.folio.files.engine.ZipArchiveEngine
+import com.folio.files.engine.ZipVirtualItem
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
 import com.folio.files.model.ClipboardOperation
@@ -20,6 +24,7 @@ import com.folio.files.model.ClipboardState
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.DonutSlice
 import com.folio.files.model.FavoriteItem
+import com.folio.files.model.FileCategory
 import com.folio.files.model.FileNode
 import com.folio.files.model.InstalledAppEntry
 import com.folio.files.model.ShizukuStatus
@@ -31,8 +36,11 @@ import com.folio.files.model.StorageVolumeInfo
 import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
+import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.ZipBrowserUiState
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -51,14 +59,37 @@ import java.util.UUID
 @Immutable
 sealed interface PreviewModalState {
     data object None : PreviewModalState
-    data class Image(val node: FileNode, val resolvedFile: File?, val isLoading: Boolean, val error: String? = null) : PreviewModalState
+    data class ImageGallery(
+        val nodes: List<FileNode>,
+        val initialIndex: Int,
+        val resolvedFiles: Map<String, File> = emptyMap(),
+        val loadingPaths: Set<String> = emptySet(),
+        val errors: Map<String, String> = emptyMap()
+    ) : PreviewModalState
+    data class InMemoryImage(
+        val title: String,
+        val bytes: ByteArray,
+        val sizeBytes: Long
+    ) : PreviewModalState
+    data class Pdf(
+        val node: FileNode?,
+        val title: String,
+        val sizeBytes: Long,
+        val resolvedFile: File?,
+        val isLoading: Boolean,
+        val isEphemeralTemp: Boolean = false,
+        val error: String? = null
+    ) : PreviewModalState
     data class Text(
-        val node: FileNode,
+        val node: FileNode?,
+        val title: String,
         val content: String,
         val loadedBytes: Long,
         val totalBytes: Long,
         val hasMore: Boolean,
         val isLoading: Boolean,
+        val isEditable: Boolean = false,
+        val isSaving: Boolean = false,
         val error: String? = null
     ) : PreviewModalState
 }
@@ -104,7 +135,16 @@ data class FileBrowserUiState(
     val installedAppsForSaf: List<InstalledAppEntry> = emptyList(),
     val isLoadingInstalledApps: Boolean = false,
     val isUsageChartMode: Boolean = false,
-    val storageAnalysis: StorageAnalysisState = StorageAnalysisState()
+    val analyticsSubTab: AnalyticsSubTab = AnalyticsSubTab.DONUT,
+    val storageAnalysis: StorageAnalysisState = StorageAnalysisState(),
+    val isRecentsMode: Boolean = false,
+    val recentFiles: List<FileNode> = emptyList(),
+    val isLoadingRecents: Boolean = false,
+    val largeFiles: List<FileNode> = emptyList(),
+    val isScanningLargeFiles: Boolean = false,
+    val duplicateScanResult: DuplicateScanResult = DuplicateScanResult(),
+    val isScanningDuplicates: Boolean = false,
+    val zipBrowserState: ZipBrowserUiState? = null
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -133,6 +173,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private var deepSearchJob: Job? = null
     private var inspectorJob: Job? = null
     private var analysisJob: Job? = null
+    private var insightsJob: Job? = null
+    private var zipJob: Job? = null
+
+    private val zipEphemeralDir: File
+        get() = File(app.cacheDir, "zip_ephemeral")
 
     init {
         val sortCfg = prefs.loadSortConfig()
@@ -201,6 +246,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
         // Defer PackageManager scan until after initial directory frame has rendered
         viewModelScope.launch {
+            cleanupZipEphemeralCache()
             delay(600L)
             storageRepo.warmUpAppLabels()
         }
@@ -270,6 +316,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 currentPath = target,
                 breadcrumbs = PathRouter.buildBreadcrumbs(target, volumes),
                 selectedPaths = emptySet(),
+                isRecentsMode = false,
                 isSearchActive = false,
                 searchQuery = "",
                 isDeepSearch = false,
@@ -301,6 +348,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             closePreview()
             return true
         }
+        val zipState = state.zipBrowserState
+        if (zipState != null) {
+            if (zipState.currentSubPath.isNotEmpty()) {
+                val parentSub = zipState.currentSubPath.substringBeforeLast('/', "")
+                navigateZipSubPath(parentSub)
+            } else {
+                closeZipBrowser()
+            }
+            return true
+        }
         if (state.inspectorState != null) {
             closeInspector()
             return true
@@ -311,6 +368,14 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (state.isSearchActive) {
             setSearchActive(false)
+            return true
+        }
+        if (state.isRecentsMode) {
+            setRecentsMode(false)
+            return true
+        }
+        if (state.isUsageChartMode && state.analyticsSubTab != AnalyticsSubTab.DONUT) {
+            selectAnalyticsSubTab(AnalyticsSubTab.DONUT)
             return true
         }
         val activeTab = state.activeTab
@@ -542,14 +607,21 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 isUsageChartMode = enabled,
+                isRecentsMode = if (enabled) false else it.isRecentsMode,
+                analyticsSubTab = if (enabled) it.analyticsSubTab else AnalyticsSubTab.DONUT,
                 selectedPaths = emptySet(),
                 isSearchActive = if (enabled) false else it.isSearchActive
             )
         }
         if (enabled) {
-            analyzeCurrentDirectory(forceRefresh = false)
+            when (_uiState.value.analyticsSubTab) {
+                AnalyticsSubTab.DONUT -> analyzeCurrentDirectory(forceRefresh = false)
+                AnalyticsSubTab.LARGE_FILES -> scanLargeFiles()
+                AnalyticsSubTab.DUPLICATES -> scanDuplicateFiles()
+            }
         } else {
             analysisJob?.cancel()
+            insightsJob?.cancel()
         }
     }
 
@@ -557,19 +629,95 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         setUsageChartMode(!_uiState.value.isUsageChartMode)
     }
 
-    fun openUsageChartAt(path: String) {
+    fun openUsageChartAt(path: String, tab: AnalyticsSubTab = AnalyticsSubTab.DONUT) {
         _uiState.update {
             it.copy(
                 isUsageChartMode = true,
+                isRecentsMode = false,
+                analyticsSubTab = tab,
                 selectedPaths = emptySet(),
                 isSearchActive = false
             )
         }
-        if (PathRouter.normalize(path) == _uiState.value.currentPath) {
+        if (tab != AnalyticsSubTab.DONUT) {
+            selectAnalyticsSubTab(tab)
+        } else if (PathRouter.normalize(path) == _uiState.value.currentPath) {
             analyzeCurrentDirectory(forceRefresh = false)
         } else {
             navigateTo(path, recordHistory = true)
         }
+    }
+
+    fun selectAnalyticsSubTab(tab: AnalyticsSubTab) {
+        _uiState.update { it.copy(analyticsSubTab = tab) }
+        when (tab) {
+            AnalyticsSubTab.DONUT -> analyzeCurrentDirectory(forceRefresh = false)
+            AnalyticsSubTab.LARGE_FILES -> {
+                if (_uiState.value.largeFiles.isEmpty() && !_uiState.value.isScanningLargeFiles) {
+                    scanLargeFiles()
+                }
+            }
+            AnalyticsSubTab.DUPLICATES -> {
+                if (_uiState.value.duplicateScanResult.scannedFiles == 0 && !_uiState.value.isScanningDuplicates) {
+                    scanDuplicateFiles()
+                }
+            }
+        }
+    }
+
+    fun scanLargeFiles() {
+        insightsJob?.cancel()
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        _uiState.update { it.copy(isScanningLargeFiles = true) }
+        insightsJob = viewModelScope.launch {
+            val top = StorageInsightsEngine.findLargestFiles(roots, topN = 50)
+            _uiState.update { it.copy(largeFiles = top, isScanningLargeFiles = false) }
+        }
+    }
+
+    fun scanDuplicateFiles() {
+        insightsJob?.cancel()
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        _uiState.update { it.copy(isScanningDuplicates = true) }
+        insightsJob = viewModelScope.launch {
+            val res = StorageInsightsEngine.findDuplicateFiles(roots)
+            _uiState.update { it.copy(duplicateScanResult = res, isScanningDuplicates = false) }
+        }
+    }
+
+    fun setRecentsMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isRecentsMode = enabled,
+                isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                selectedPaths = emptySet(),
+                isSearchActive = false
+            )
+        }
+        if (enabled) {
+            loadRecentFiles()
+        }
+    }
+
+    fun loadRecentFiles() {
+        insightsJob?.cancel()
+        val roots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        _uiState.update { it.copy(isLoadingRecents = true) }
+        insightsJob = viewModelScope.launch {
+            val recents = StorageInsightsEngine.loadRecentFiles(app, roots, limit = 150)
+            _uiState.update { it.copy(recentFiles = recents, isLoadingRecents = false) }
+        }
+    }
+
+    fun locateNodeFolder(node: FileNode) {
+        val parent = node.parentPath.ifBlank { storageRepo.getPrimaryRootPath() }
+        _uiState.update {
+            it.copy(
+                isRecentsMode = false,
+                isUsageChartMode = false
+            )
+        }
+        navigateTo(parent, recordHistory = true)
     }
 
     fun analyzeCurrentDirectory(forceRefresh: Boolean = false) {
@@ -808,6 +956,15 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 emitToast(msg)
                 nodes.forEach { storageAnalyzer.invalidate(it.parentPath) }
                 refreshCurrentDirectory(forceReload = true)
+                val cur = _uiState.value
+                if (cur.isRecentsMode) loadRecentFiles()
+                if (cur.isUsageChartMode) {
+                    when (cur.analyticsSubTab) {
+                        AnalyticsSubTab.LARGE_FILES -> scanLargeFiles()
+                        AnalyticsSubTab.DUPLICATES -> scanDuplicateFiles()
+                        AnalyticsSubTab.DONUT -> Unit
+                    }
+                }
             }
         }
     }
@@ -949,8 +1106,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(inspectorState = null) }
     }
 
-    fun onFileClicked(node: FileNode, currentScrollIndex: Int = -1) {
-        if (_uiState.value.isSelectionMode) {
+    fun onFileClicked(
+        node: FileNode,
+        currentScrollIndex: Int = -1,
+        contextList: List<FileNode>? = null
+    ) {
+        if (_uiState.value.isSelectionMode && contextList == null) {
             toggleSelect(node.path)
             return
         }
@@ -962,22 +1123,73 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         when {
-            node.isImage -> openImagePreview(node)
+            node.isImage -> openImageGallery(node, contextList ?: _uiState.value.items)
+            node.category == FileCategory.PDF -> openPdfPreview(node)
+            node.extension == "zip" -> openZipBrowser(node)
             node.isTextPreviewable -> openTextPreview(node)
             else -> openExternally(node)
         }
     }
 
-    fun openImagePreview(node: FileNode) {
+    fun openImageGallery(target: FileNode, sourceList: List<FileNode>) {
+        val images = sourceList.filter { it.isImage }.ifEmpty { listOf(target) }
+        val idx = images.indexOfFirst { it.path == target.path }.coerceAtLeast(0)
         _uiState.update {
-            it.copy(previewState = PreviewModalState.Image(node, resolvedFile = null, isLoading = true))
+            it.copy(
+                previewState = PreviewModalState.ImageGallery(
+                    nodes = images,
+                    initialIndex = idx
+                )
+            )
+        }
+        ensureImageLoaded(images[idx])
+    }
+
+    fun ensureImageLoaded(node: FileNode) {
+        val current = _uiState.value.previewState as? PreviewModalState.ImageGallery ?: return
+        if (current.resolvedFiles.containsKey(node.path) || node.path in current.loadingPaths) return
+        _uiState.update { state ->
+            val gallery = state.previewState as? PreviewModalState.ImageGallery ?: return@update state
+            state.copy(previewState = gallery.copy(loadingPaths = gallery.loadingPaths + node.path))
+        }
+        viewModelScope.launch {
+            val res = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }
+            _uiState.update { state ->
+                val gallery = state.previewState as? PreviewModalState.ImageGallery ?: return@update state
+                val nextLoading = gallery.loadingPaths - node.path
+                val file = res.getOrNull()
+                val err = res.exceptionOrNull()?.message
+                state.copy(
+                    previewState = gallery.copy(
+                        resolvedFiles = if (file != null) gallery.resolvedFiles + (node.path to file) else gallery.resolvedFiles,
+                        loadingPaths = nextLoading,
+                        errors = if (err != null) gallery.errors + (node.path to err) else gallery.errors
+                    )
+                )
+            }
+        }
+    }
+
+    fun openPdfPreview(node: FileNode) {
+        _uiState.update {
+            it.copy(
+                previewState = PreviewModalState.Pdf(
+                    node = node,
+                    title = node.name,
+                    sizeBytes = node.size.coerceAtLeast(0L),
+                    resolvedFile = null,
+                    isLoading = true
+                )
+            )
         }
         viewModelScope.launch {
             val res = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }
             _uiState.update {
                 it.copy(
-                    previewState = PreviewModalState.Image(
+                    previewState = PreviewModalState.Pdf(
                         node = node,
+                        title = node.name,
+                        sizeBytes = node.size.coerceAtLeast(0L),
                         resolvedFile = res.getOrNull(),
                         isLoading = false,
                         error = res.exceptionOrNull()?.message
@@ -988,31 +1200,39 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openTextPreview(node: FileNode) {
+        val editableLimitBytes = 2L * 1024L * 1024L
+        val canLoadFullForEdit = node.size in 0L..editableLimitBytes
+        val initialChunkSize = if (canLoadFullForEdit) editableLimitBytes.toInt() else 128 * 1024
+
         _uiState.update {
             it.copy(
                 previewState = PreviewModalState.Text(
                     node = node,
+                    title = node.name,
                     content = "",
                     loadedBytes = 0L,
                     totalBytes = node.size.coerceAtLeast(0L),
                     hasMore = false,
-                    isLoading = true
+                    isLoading = true,
+                    isEditable = false
                 )
             )
         }
         viewModelScope.launch {
-            val res = engine.readTextChunk(node.path, offset = 0L, maxBytes = 128 * 1024)
+            val res = engine.readTextChunk(node.path, offset = 0L, maxBytes = initialChunkSize)
             res.fold(
                 onSuccess = { chunk ->
                     _uiState.update {
                         it.copy(
                             previewState = PreviewModalState.Text(
                                 node = node,
+                                title = node.name,
                                 content = chunk.text,
                                 loadedBytes = chunk.nextOffset,
                                 totalBytes = chunk.totalBytes,
                                 hasMore = chunk.hasMore,
-                                isLoading = false
+                                isLoading = false,
+                                isEditable = !chunk.hasMore && chunk.totalBytes <= editableLimitBytes
                             )
                         )
                     }
@@ -1022,11 +1242,13 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                         it.copy(
                             previewState = PreviewModalState.Text(
                                 node = node,
+                                title = node.name,
                                 content = "",
                                 loadedBytes = 0L,
                                 totalBytes = 0L,
                                 hasMore = false,
                                 isLoading = false,
+                                isEditable = false,
                                 error = err.message ?: "无法读取文件"
                             )
                         )
@@ -1036,12 +1258,61 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun saveTextFile(node: FileNode, newText: String) {
+        val current = _uiState.value.previewState as? PreviewModalState.Text
+        if (current != null) {
+            _uiState.update { it.copy(previewState = current.copy(isSaving = true)) }
+        }
+        viewModelScope.launch {
+            val bytes = newText.toByteArray(StandardCharsets.UTF_8)
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    engine.openOutputStream(node.path).getOrThrow().use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+            }
+            res.fold(
+                onSuccess = {
+                    engine.invalidateCache(node.path)
+                    storageAnalyzer.invalidate(node.parentPath)
+                    _uiState.update { state ->
+                        val active = state.previewState as? PreviewModalState.Text
+                        if (active != null && active.node?.path == node.path) {
+                            state.copy(
+                                previewState = active.copy(
+                                    content = newText,
+                                    loadedBytes = bytes.size.toLong(),
+                                    totalBytes = bytes.size.toLong(),
+                                    isSaving = false
+                                )
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                    emitToast("已保存 ${node.name}")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        val active = state.previewState as? PreviewModalState.Text
+                        if (active != null) state.copy(previewState = active.copy(isSaving = false)) else state
+                    }
+                    emitToast("保存失败：${err.message ?: "无写入权限"}")
+                }
+            )
+        }
+    }
+
     fun loadMoreTextPreview() {
         val current = _uiState.value.previewState as? PreviewModalState.Text ?: return
+        val node = current.node ?: return
         if (current.isLoading || !current.hasMore) return
         _uiState.update { it.copy(previewState = current.copy(isLoading = true)) }
         viewModelScope.launch {
-            val res = engine.readTextChunk(current.node.path, offset = current.loadedBytes, maxBytes = 128 * 1024)
+            val res = engine.readTextChunk(node.path, offset = current.loadedBytes, maxBytes = 128 * 1024)
             res.fold(
                 onSuccess = { chunk ->
                     _uiState.update {
@@ -1065,7 +1336,399 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun closePreview() {
+        val cur = _uiState.value.previewState
         _uiState.update { it.copy(previewState = PreviewModalState.None) }
+        if (cur is PreviewModalState.Pdf && cur.isEphemeralTemp) {
+            cur.resolvedFile?.let { tmp ->
+                viewModelScope.launch(Dispatchers.IO) { runCatching { tmp.delete() } }
+            }
+        }
+    }
+
+    // --- Zero-Disk-Residue ZIP Browser / Extract / Compress ---
+
+    fun openZipBrowser(node: FileNode) {
+        zipJob?.cancel()
+        _uiState.update {
+            it.copy(
+                zipBrowserState = ZipBrowserUiState(
+                    sourceNode = node,
+                    isLoading = true
+                )
+            )
+        }
+        zipJob = viewModelScope.launch {
+            val zipFileRes = runCatching {
+                val direct = File(node.path)
+                if ((node.backend == StorageBackend.LOCAL_POSIX || node.backend == StorageBackend.SD_CARD) && direct.canRead()) {
+                    direct
+                } else {
+                    // For SAF/Shizuku ZIPs, stage inside zip_ephemeral so closeZipBrowser() wipes 100% of it
+                    val dir = zipEphemeralDir.apply { mkdirs() }
+                    val staged = File(dir, "src_${node.path.hashCode().toUInt()}_${node.name}")
+                    engine.openInputStream(node.path).getOrThrow().use { input ->
+                        staged.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+                    }
+                    staged
+                }
+            }
+            val zipFile = zipFileRes.getOrElse { err ->
+                _uiState.update { s ->
+                    s.copy(zipBrowserState = s.zipBrowserState?.copy(isLoading = false, error = "无法打开压缩包：${err.message}"))
+                }
+                return@launch
+            }
+            val indexed = ZipArchiveEngine.indexArchive(zipFile)
+            indexed.fold(
+                onSuccess = { index ->
+                    val rootItems = ZipArchiveEngine.listVirtualDirectory(index, "")
+                    _uiState.update { s ->
+                        s.copy(
+                            zipBrowserState = ZipBrowserUiState(
+                                sourceNode = node,
+                                resolvedZipFilePath = zipFile.absolutePath,
+                                index = index,
+                                currentSubPath = "",
+                                visibleItems = rootItems,
+                                isLoading = false
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { s ->
+                        s.copy(zipBrowserState = s.zipBrowserState?.copy(isLoading = false, error = "解析压缩包失败：${err.message}"))
+                    }
+                }
+            )
+        }
+    }
+
+    fun navigateZipSubPath(subPath: String) {
+        val zipState = _uiState.value.zipBrowserState ?: return
+        val index = zipState.index ?: return
+        val visible = ZipArchiveEngine.listVirtualDirectory(index, subPath)
+        _uiState.update {
+            it.copy(
+                zipBrowserState = zipState.copy(
+                    currentSubPath = subPath,
+                    visibleItems = visible,
+                    selectedEntryPaths = emptySet()
+                )
+            )
+        }
+    }
+
+    fun toggleZipEntrySelection(entryPath: String) {
+        val zipState = _uiState.value.zipBrowserState ?: return
+        val next = zipState.selectedEntryPaths.toMutableSet()
+        if (!next.add(entryPath)) next.remove(entryPath)
+        _uiState.update { it.copy(zipBrowserState = zipState.copy(selectedEntryPaths = next)) }
+    }
+
+    fun onZipEntryClick(item: ZipVirtualItem) {
+        val zipState = _uiState.value.zipBrowserState ?: return
+        if (zipState.selectedEntryPaths.isNotEmpty()) {
+            toggleZipEntrySelection(item.entryPath)
+            return
+        }
+        if (item.isDirectory) {
+            navigateZipSubPath(item.entryPath)
+            return
+        }
+        val zipPath = zipState.resolvedZipFilePath ?: return
+        val charset = zipState.index?.charsetName ?: StandardCharsets.UTF_8.name()
+        val zipFile = File(zipPath)
+
+        when {
+            item.isImage -> {
+                viewModelScope.launch {
+                    val res = ZipArchiveEngine.readEntryBytesInMemory(zipFile, charset, item.entryPath, maxBytes = 12 * 1024 * 1024)
+                    res.fold(
+                        onSuccess = { bytes ->
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.InMemoryImage(
+                                        title = item.name,
+                                        bytes = bytes,
+                                        sizeBytes = item.uncompressedSize.coerceAtLeast(bytes.size.toLong())
+                                    )
+                                )
+                            }
+                        },
+                        onFailure = { emitToast("读取压缩包图片失败：${it.message}") }
+                    )
+                }
+            }
+            item.isTextPreviewable -> {
+                _uiState.update {
+                    it.copy(
+                        previewState = PreviewModalState.Text(
+                            node = null,
+                            title = item.name,
+                            content = "",
+                            loadedBytes = 0L,
+                            totalBytes = item.uncompressedSize.coerceAtLeast(0L),
+                            hasMore = false,
+                            isLoading = true,
+                            isEditable = false
+                        )
+                    )
+                }
+                viewModelScope.launch {
+                    val res = ZipArchiveEngine.readEntryTextInMemory(zipFile, charset, item.entryPath)
+                    res.fold(
+                        onSuccess = { chunk ->
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.Text(
+                                        node = null,
+                                        title = item.name,
+                                        content = chunk.text,
+                                        loadedBytes = chunk.nextOffset,
+                                        totalBytes = chunk.totalBytes,
+                                        hasMore = false,
+                                        isLoading = false,
+                                        isEditable = false
+                                    )
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.Text(
+                                        node = null,
+                                        title = item.name,
+                                        content = "",
+                                        loadedBytes = 0L,
+                                        totalBytes = 0L,
+                                        hasMore = false,
+                                        isLoading = false,
+                                        isEditable = false,
+                                        error = err.message ?: "读取失败"
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            item.isPdf -> {
+                _uiState.update {
+                    it.copy(
+                        previewState = PreviewModalState.Pdf(
+                            node = null,
+                            title = item.name,
+                            sizeBytes = item.uncompressedSize.coerceAtLeast(0L),
+                            resolvedFile = null,
+                            isLoading = true,
+                            isEphemeralTemp = true
+                        )
+                    )
+                }
+                viewModelScope.launch {
+                    val res = ZipArchiveEngine.extractSingleEntryEphemeral(zipFile, charset, item.entryPath, zipEphemeralDir)
+                    _uiState.update {
+                        it.copy(
+                            previewState = PreviewModalState.Pdf(
+                                node = null,
+                                title = item.name,
+                                sizeBytes = item.uncompressedSize.coerceAtLeast(0L),
+                                resolvedFile = res.getOrNull(),
+                                isLoading = false,
+                                isEphemeralTemp = true,
+                                error = res.exceptionOrNull()?.message
+                            )
+                        )
+                    }
+                }
+            }
+            else -> emitToast("此格式暂不支持免解压预览，请先勾选并解压后查看")
+        }
+    }
+
+    fun extractActiveZip(onlySelected: Boolean) {
+        val zipState = _uiState.value.zipBrowserState ?: return
+        val zipPath = zipState.resolvedZipFilePath ?: return
+        val charset = zipState.index?.charsetName
+        val prefixes = if (onlySelected) zipState.selectedEntryPaths.takeIf { it.isNotEmpty() } else null
+        val parentDir = zipState.sourceNode.parentPath.ifBlank { _uiState.value.currentPath }
+        val baseFolderName = zipState.sourceNode.name.removeSuffix(".zip").ifBlank { "unzipped" }
+        extractZipToFolder(File(zipPath), parentDir, baseFolderName, charset, prefixes)
+    }
+
+    fun extractZipNodeDirect(node: FileNode) {
+        val rawParent = node.parentPath.ifBlank { _uiState.value.currentPath }
+        val baseFolderName = node.name.removeSuffix(".zip").ifBlank { "unzipped" }
+        viewModelScope.launch {
+            var ephemeralStaged: File? = null
+            val zipFile = runCatching {
+                val direct = File(node.path)
+                if ((node.backend == StorageBackend.LOCAL_POSIX || node.backend == StorageBackend.SD_CARD) && direct.canRead()) {
+                    direct
+                } else {
+                    val dir = zipEphemeralDir.apply { mkdirs() }
+                    val staged = File(dir, "direct_${node.path.hashCode().toUInt()}_${node.name}")
+                    engine.openInputStream(node.path).getOrThrow().use { input ->
+                        staged.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+                    }
+                    ephemeralStaged = staged
+                    staged
+                }
+            }.getOrNull()
+            if (zipFile == null) {
+                emitToast("无法读取压缩包文件")
+                return@launch
+            }
+            extractZipToFolder(zipFile, rawParent, baseFolderName, null, null, deleteSourceAfter = ephemeralStaged)
+        }
+    }
+
+    private fun extractZipToFolder(
+        zipFile: File,
+        parentDir: String,
+        folderName: String,
+        charsetName: String?,
+        onlyPrefixes: Set<String>?,
+        deleteSourceAfter: File? = null
+    ) {
+        val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        val resolvedParent = if (PathRouter.isRestrictedAndroidPath(parentDir, allowedRoots)) {
+            PathRouter.resolveChild(storageRepo.getPrimaryRootPath(), "Download")
+        } else {
+            parentDir
+        }
+        val fellBackToDownload = resolvedParent != parentDir
+
+        _uiState.update { s ->
+            s.copy(
+                zipBrowserState = s.zipBrowserState?.copy(
+                    isExtracting = true,
+                    extractProgressText = "正在解压..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val existing = engine.listDirectory(resolvedParent, showHidden = true).items.map { it.name }.toSet()
+                val uniqueFolder = PathRouter.generateNonConflictingName(existing, folderName, isDirectory = true)
+                val destDir = File(PathRouter.resolveChild(resolvedParent, uniqueFolder))
+                var lastUiMs = 0L
+                val res = ZipArchiveEngine.extractArchive(
+                    zipFile = zipFile,
+                    destDir = destDir,
+                    charsetName = charsetName,
+                    onlyEntryPrefixes = onlyPrefixes
+                ) { count, name ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastUiMs >= 120L) {
+                        lastUiMs = now
+                        _uiState.update { s ->
+                            s.copy(
+                                zipBrowserState = s.zipBrowserState?.copy(
+                                    extractProgressText = "已解压 $count 个 · $name"
+                                )
+                            )
+                        }
+                    }
+                }
+                _uiState.update { s ->
+                    s.copy(
+                        zipBrowserState = s.zipBrowserState?.copy(
+                            isExtracting = false,
+                            extractProgressText = null,
+                            selectedEntryPaths = emptySet()
+                        )
+                    )
+                }
+                res.fold(
+                    onSuccess = { count ->
+                        engine.invalidateCache(resolvedParent)
+                        storageAnalyzer.invalidate(resolvedParent)
+                        val destLabel = if (fellBackToDownload) "Download/$uniqueFolder" else uniqueFolder
+                        emitToast("已解压 $count 个文件到「$destLabel」")
+                        refreshCurrentDirectory(forceReload = true)
+                    },
+                    onFailure = { err ->
+                        emitToast("解压失败：${err.message ?: "请检查存储权限"}")
+                    }
+                )
+            } finally {
+                deleteSourceAfter?.let { tmp ->
+                    withContext(Dispatchers.IO) { runCatching { tmp.delete() } }
+                }
+            }
+        }
+    }
+
+    fun compressNodesToZip(nodes: List<FileNode>, desiredArchiveName: String) {
+        if (nodes.isEmpty()) return
+        val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        val currentDir = _uiState.value.currentPath
+        val destDir = if (PathRouter.isRestrictedAndroidPath(currentDir, allowedRoots)) {
+            PathRouter.resolveChild(storageRepo.getPrimaryRootPath(), "Download")
+        } else {
+            currentDir
+        }
+        val fellBackToDownload = destDir != currentDir
+        val cleanName = desiredArchiveName.trim().let {
+            if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip"
+        }
+        if (cleanName == ".zip" || cleanName.contains('/')) {
+            emitToast("压缩包文件名无效")
+            return
+        }
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        emitToast("正在后台打包 $cleanName ...")
+        viewModelScope.launch {
+            val existing = engine.listDirectory(destDir, showHidden = true).items.map { it.name }.toSet()
+            val finalName = PathRouter.generateNonConflictingName(existing, cleanName, isDirectory = false)
+            val outputZip = File(PathRouter.resolveChild(destDir, finalName))
+            val res = ZipArchiveEngine.compressToZip(engine, nodes, outputZip)
+            res.fold(
+                onSuccess = { file ->
+                    engine.invalidateCache(destDir)
+                    storageAnalyzer.invalidate(destDir)
+                    val where = if (fellBackToDownload) "Download/${file.name}" else file.name
+                    emitToast("已打包 $where (${FileFormatters.formatSize(file.length())})")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err ->
+                    emitToast("打包失败：${err.message ?: "无写入权限"}")
+                }
+            )
+        }
+    }
+
+    fun closeZipBrowser() {
+        zipJob?.cancel()
+        _uiState.update { it.copy(zipBrowserState = null) }
+        // Immediately wipe any ephemeral cache so zero disk space remains occupied after browsing!
+        viewModelScope.launch(Dispatchers.IO) {
+            cleanupZipEphemeralCache()
+        }
+    }
+
+    private fun cleanupZipEphemeralCache() {
+        runCatching {
+            val dir = zipEphemeralDir
+            if (dir.exists()) dir.deleteRecursively()
+        }
+    }
+
+    override fun onCleared() {
+        cleanupZipEphemeralCache()
+        super.onCleared()
+    }
+
+    fun shareNode(node: FileNode) {
+        viewModelScope.launch {
+            val res = ExternalFileOpener.shareFiles(app, engine, listOf(node))
+            if (res.isFailure) {
+                emitToast(res.exceptionOrNull()?.message ?: "无法分享该文件")
+            }
+        }
     }
 
     fun openExternally(node: FileNode) {
