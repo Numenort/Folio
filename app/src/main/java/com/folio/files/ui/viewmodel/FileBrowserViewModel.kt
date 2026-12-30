@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -46,6 +47,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+@Immutable
 sealed interface PreviewModalState {
     data object None : PreviewModalState
     data class Image(val node: FileNode, val resolvedFile: File?, val isLoading: Boolean, val error: String? = null) : PreviewModalState
@@ -60,6 +62,7 @@ sealed interface PreviewModalState {
     ) : PreviewModalState
 }
 
+@Immutable
 data class InspectorState(
     val node: FileNode,
     val calculatedSize: Long? = null,
@@ -68,6 +71,7 @@ data class InspectorState(
     val isCalculatingChecksums: Boolean = false
 )
 
+@Immutable
 data class FileBrowserUiState(
     val hasAllFilesPermission: Boolean = false,
     val volumes: List<StorageVolumeInfo> = emptyList(),
@@ -134,23 +138,24 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val density = prefs.loadViewDensity()
         val theme = prefs.loadThemeMode()
         val customFavs = prefs.loadCustomFavorites()
-        val volumes = storageRepo.getStorageVolumes()
-        val primaryRoot = volumes.firstOrNull { it.isPrimary }?.rootPath ?: storageRepo.getPrimaryRootPath()
+        // Zero main-thread StorageManager IPC or StatFs syscalls during cold start
+        val initialVolumes = storageRepo.getCachedOrDefaultVolumes()
+        val primaryRoot = initialVolumes.first().rootPath
         val initialTab = BrowserTab(
             id = UUID.randomUUID().toString(),
             currentPath = primaryRoot,
-            title = PathRouter.displayNameOf(primaryRoot, volumes)
+            title = PathRouter.displayNameOf(primaryRoot, initialVolumes)
         )
 
         _uiState.value = FileBrowserUiState(
             hasAllFilesPermission = checkAllFilesPermission(),
-            volumes = volumes,
-            builtInShortcuts = storageRepo.getBuiltInShortcuts(),
+            volumes = initialVolumes,
+            builtInShortcuts = storageRepo.getCachedShortcuts(),
             customFavorites = customFavs,
             tabs = listOf(initialTab),
             activeTabId = initialTab.id,
             currentPath = primaryRoot,
-            breadcrumbs = PathRouter.buildBreadcrumbs(primaryRoot, volumes),
+            breadcrumbs = PathRouter.buildBreadcrumbs(primaryRoot, initialVolumes),
             sortConfig = sortCfg,
             viewDensity = density,
             themeMode = theme,
@@ -173,7 +178,21 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        // Load real StorageVolumes & shortcuts off main thread without blocking first frame
         viewModelScope.launch {
+            val (vols, shortcuts) = storageRepo.refreshVolumesAndShortcuts()
+            _uiState.update { cur ->
+                cur.copy(
+                    volumes = vols,
+                    builtInShortcuts = shortcuts,
+                    breadcrumbs = PathRouter.buildBreadcrumbs(cur.currentPath, vols)
+                )
+            }
+        }
+
+        // Defer PackageManager scan until after initial directory frame has rendered
+        viewModelScope.launch {
+            delay(600L)
             storageRepo.warmUpAppLabels()
         }
 
@@ -182,19 +201,24 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onResumeRefresh() {
         val granted = checkAllFilesPermission()
-        val volumes = storageRepo.getStorageVolumes()
         val prevGranted = _uiState.value.hasAllFilesPermission
-        _uiState.update {
-            it.copy(
-                hasAllFilesPermission = granted,
-                volumes = volumes,
-                builtInShortcuts = storageRepo.getBuiltInShortcuts(),
-                breadcrumbs = PathRouter.buildBreadcrumbs(it.currentPath, volumes)
-            )
+        if (granted != prevGranted) {
+            _uiState.update { it.copy(hasAllFilesPermission = granted) }
         }
         shizukuController.refreshStateAndBind()
-        if (granted && (!prevGranted || _uiState.value.accessState == DirectoryAccessState.NEEDS_STORAGE_PERMISSION)) {
-            refreshCurrentDirectory(forceReload = true)
+        viewModelScope.launch {
+            val (volumes, shortcuts) = storageRepo.refreshVolumesAndShortcuts()
+            _uiState.update {
+                it.copy(
+                    hasAllFilesPermission = granted,
+                    volumes = volumes,
+                    builtInShortcuts = shortcuts,
+                    breadcrumbs = PathRouter.buildBreadcrumbs(it.currentPath, volumes)
+                )
+            }
+            if (granted && (!prevGranted || _uiState.value.accessState == DirectoryAccessState.NEEDS_STORAGE_PERMISSION)) {
+                refreshCurrentDirectory(forceReload = true)
+            }
         }
     }
 
@@ -418,17 +442,18 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             engine.invalidateCache(targetPath)
             storageAnalyzer.invalidate(targetPath)
         } else {
-            // Instant 0ms render from LRU snapshot cache while refreshing fresh data below
-            engine.getCachedListing(targetPath, sortCfg.showHidden)?.let { cached ->
-                rawCurrentItems = cached.items
-                val sorted = NaturalSortComparator.sortNodes(cached.items, sortCfg)
+            // 0ms instant render from pre-sorted LRU snapshot with ZERO main-thread sorting
+            val preSorted = engine.getCachedSortedItems(targetPath, sortCfg)
+            if (preSorted != null) {
+                val (cachedListing, cachedSorted) = preSorted
+                rawCurrentItems = cachedListing.items
                 _uiState.update {
                     it.copy(
-                        items = applyLocalFilter(sorted, it.searchQuery, it.isSearchActive && !it.isDeepSearch),
-                        totalItemCount = sorted.size,
-                        accessState = cached.accessState,
-                        activeBackend = cached.backend,
-                        statusNotice = cached.message,
+                        items = applyLocalFilter(cachedSorted, it.searchQuery, it.isSearchActive && !it.isDeepSearch),
+                        totalItemCount = cachedSorted.size,
+                        accessState = cachedListing.accessState,
+                        activeBackend = cachedListing.backend,
+                        statusNotice = cachedListing.message,
                         isLoading = false
                     )
                 }
@@ -436,14 +461,51 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         loadJob = viewModelScope.launch {
-            val hadCached = !forceReload && engine.getCachedListing(targetPath, sortCfg.showHidden) != null
-            if (!hadCached) {
-                _uiState.update { it.copy(isLoading = true) }
+            val hadPreSorted = !forceReload && engine.getCachedSortedItems(targetPath, sortCfg) != null
+            if (!forceReload && hadPreSorted && engine.isCacheStillFresh(targetPath, sortCfg.showHidden)) {
+                // Single stat() confirmed directory mtime is unchanged -> skip redundant disk re-scan!
+                if (_uiState.value.isUsageChartMode) {
+                    analyzeCurrentDirectory(forceRefresh = false)
+                }
+                return@launch
             }
+
+            if (!hadPreSorted) {
+                // If listing is cached under a different sort order, sort off main thread first
+                val rawCached = if (!forceReload) engine.getCachedListing(targetPath, sortCfg.showHidden) else null
+                if (rawCached != null) {
+                    val sorted = withContext(Dispatchers.Default) {
+                        NaturalSortComparator.sortNodes(rawCached.items, sortCfg)
+                    }
+                    engine.cacheSortedOrder(targetPath, sortCfg, sorted)
+                    rawCurrentItems = rawCached.items
+                    _uiState.update { cur ->
+                        cur.copy(
+                            items = applyLocalFilter(sorted, cur.searchQuery, cur.isSearchActive && !cur.isDeepSearch),
+                            totalItemCount = sorted.size,
+                            accessState = rawCached.accessState,
+                            activeBackend = rawCached.backend,
+                            statusNotice = rawCached.message,
+                            isLoading = false
+                        )
+                    }
+                    if (engine.isCacheStillFresh(targetPath, sortCfg.showHidden)) {
+                        if (_uiState.value.isUsageChartMode) {
+                            analyzeCurrentDirectory(forceRefresh = false)
+                        }
+                        return@launch
+                    }
+                } else {
+                    _uiState.update { it.copy(isLoading = true) }
+                }
+            }
+
             val listing = engine.listDirectory(targetPath, sortCfg.showHidden)
+            val currentSort = _uiState.value.sortConfig
             val sorted = withContext(Dispatchers.Default) {
-                NaturalSortComparator.sortNodes(listing.items, _uiState.value.sortConfig)
+                NaturalSortComparator.sortNodes(listing.items, currentSort)
             }
+            engine.cacheSortedOrder(targetPath, currentSort, sorted)
             rawCurrentItems = listing.items
             _uiState.update { cur ->
                 val displayItems = if (cur.isSearchActive && !cur.isDeepSearch) {
@@ -877,12 +939,15 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(inspectorState = null) }
     }
 
-    fun onFileClicked(node: FileNode) {
+    fun onFileClicked(node: FileNode, currentScrollIndex: Int = -1) {
         if (_uiState.value.isSelectionMode) {
             toggleSelect(node.path)
             return
         }
         if (node.isDirectory) {
+            if (currentScrollIndex >= 0) {
+                saveScrollIndex(_uiState.value.currentPath, currentScrollIndex)
+            }
             navigateTo(node.path, recordHistory = true)
             return
         }

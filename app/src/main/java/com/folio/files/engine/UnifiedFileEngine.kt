@@ -35,16 +35,71 @@ class UnifiedFileEngine(
     private data class CachedDir(
         val listing: DirectoryListing,
         val showHidden: Boolean,
-        val cachedAtMs: Long
+        val dirLastModifiedMs: Long,
+        val cachedAtMs: Long,
+        val sortedConfig: com.folio.files.model.SortConfig? = null,
+        val sortedItems: List<FileNode>? = null
     )
 
-    private val directoryCache = LruCache<String, CachedDir>(48)
+    private val directoryCache = LruCache<String, CachedDir>(64)
 
     fun getCachedListing(path: String, showHidden: Boolean): DirectoryListing? {
         val norm = PathRouter.normalize(path)
         val cached = directoryCache.get(norm) ?: return null
         if (cached.showHidden != showHidden) return null
         return cached.listing.copy(isFromCache = true)
+    }
+
+    /**
+     * Returns pre-sorted items directly from cache when sortConfig matches, avoiding any
+     * main-thread re-sort when returning to large folders (e.g. 10,000+ photo DCIM/Camera).
+     */
+    fun getCachedSortedItems(
+        path: String,
+        sortConfig: com.folio.files.model.SortConfig
+    ): Pair<DirectoryListing, List<FileNode>>? {
+        val norm = PathRouter.normalize(path)
+        val cached = directoryCache.get(norm) ?: return null
+        if (cached.showHidden != sortConfig.showHidden) return null
+        val sorted = if (cached.sortedConfig == sortConfig) cached.sortedItems else null
+        return if (sorted != null) {
+            cached.listing.copy(isFromCache = true) to sorted
+        } else {
+            null
+        }
+    }
+
+    fun cacheSortedOrder(
+        path: String,
+        sortConfig: com.folio.files.model.SortConfig,
+        sortedItems: List<FileNode>
+    ) {
+        val norm = PathRouter.normalize(path)
+        val existing = directoryCache.get(norm) ?: return
+        if (existing.showHidden == sortConfig.showHidden) {
+            directoryCache.put(
+                norm,
+                existing.copy(sortedConfig = sortConfig, sortedItems = sortedItems)
+            )
+        }
+    }
+
+    /**
+     * Ultra-fast freshness check: compares directory mtime (single stat syscall ~0.03ms)
+     * so revisiting unchanged multi-thousand-file folders skips a full disk re-scan!
+     */
+    suspend fun isCacheStillFresh(path: String, showHidden: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val norm = PathRouter.normalize(path)
+        val cached = directoryCache.get(norm) ?: return@withContext false
+        if (cached.showHidden != showHidden) return@withContext false
+        if (cached.listing.backend != StorageBackend.LOCAL_POSIX &&
+            cached.listing.backend != StorageBackend.SD_CARD
+        ) {
+            // For SAF/Shizuku, treat cache as fresh within a short 4s window unless invalidated
+            return@withContext (System.currentTimeMillis() - cached.cachedAtMs) < 4_000L
+        }
+        val currentMtime = runCatching { java.io.File(norm).lastModified() }.getOrDefault(-1L)
+        currentMtime > 0L && currentMtime == cached.dirLastModifiedMs
     }
 
     fun invalidateCache(path: String? = null) {
@@ -87,7 +142,22 @@ class UnifiedFileEngine(
         if (enriched.accessState == DirectoryAccessState.ACCESSIBLE ||
             enriched.accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS
         ) {
-            directoryCache.put(norm, CachedDir(enriched, showHidden, System.currentTimeMillis()))
+            val dirMtime = if (enriched.backend == StorageBackend.LOCAL_POSIX ||
+                enriched.backend == StorageBackend.SD_CARD
+            ) {
+                runCatching { java.io.File(norm).lastModified() }.getOrDefault(0L)
+            } else {
+                0L
+            }
+            directoryCache.put(
+                norm,
+                CachedDir(
+                    listing = enriched,
+                    showHidden = showHidden,
+                    dirLastModifiedMs = dirMtime,
+                    cachedAtMs = System.currentTimeMillis()
+                )
+            )
         }
         return enriched
     }

@@ -5,12 +5,54 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Allocation-lean formatters optimized for 120Hz scrolling over large directories.
+ * Caches day/year epoch boundaries per minute so formatting thousands of rows never
+ * allocates GregorianCalendar instances per item.
+ */
 object FileFormatters {
 
     private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     private val monthDayFormat = ThreadLocal.withInitial { SimpleDateFormat("M月d日", Locale.getDefault()) }
     private val fullDateFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy/M/d", Locale.getDefault()) }
     private val fullDateTimeFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    private data class DayBoundaries(
+        val computedAtMs: Long,
+        val todayStartMs: Long,
+        val yesterdayStartMs: Long,
+        val yearStartMs: Long,
+        val nextDayStartMs: Long
+    )
+
+    @Volatile
+    private var cachedBoundaries: DayBoundaries? = null
+
+    private fun getBoundaries(nowMs: Long): DayBoundaries {
+        val current = cachedBoundaries
+        if (current != null && nowMs >= current.todayStartMs && nowMs < current.nextDayStartMs) {
+            return current
+        }
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = cal.timeInMillis
+        val nextDayStart = todayStart + 86_400_000L
+        val yesterdayStart = todayStart - 86_400_000L
+        cal.set(Calendar.DAY_OF_YEAR, 1)
+        val yearStart = cal.timeInMillis
+        return DayBoundaries(
+            computedAtMs = nowMs,
+            todayStartMs = todayStart,
+            yesterdayStartMs = yesterdayStart,
+            yearStartMs = yearStart,
+            nextDayStartMs = nextDayStart
+        ).also { cachedBoundaries = it }
+    }
 
     fun formatSize(bytes: Long): String {
         if (bytes < 0L) return ""
@@ -25,18 +67,17 @@ object FileFormatters {
 
     fun formatRelativeDate(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
         if (epochMs <= 0L) return ""
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
-        val targetCal = Calendar.getInstance().apply { timeInMillis = epochMs }
+        val b = getBoundaries(nowMs)
         val date = Date(epochMs)
-
-        val sameYear = nowCal.get(Calendar.YEAR) == targetCal.get(Calendar.YEAR)
-        val dayDiff = nowCal.get(Calendar.DAY_OF_YEAR) - targetCal.get(Calendar.DAY_OF_YEAR)
-
         return when {
-            sameYear && dayDiff == 0 -> "今天 ${timeFormat.get()?.format(date).orEmpty()}"
-            sameYear && dayDiff == 1 -> "昨天 ${timeFormat.get()?.format(date).orEmpty()}"
-            sameYear -> monthDayFormat.get()?.format(date).orEmpty()
-            else -> fullDateFormat.get()?.format(date).orEmpty()
+            epochMs >= b.todayStartMs && epochMs < b.nextDayStartMs ->
+                "今天 ${timeFormat.get()?.format(date).orEmpty()}"
+            epochMs >= b.yesterdayStartMs && epochMs < b.todayStartMs ->
+                "昨天 ${timeFormat.get()?.format(date).orEmpty()}"
+            epochMs >= b.yearStartMs && epochMs < b.nextDayStartMs ->
+                monthDayFormat.get()?.format(date).orEmpty()
+            else ->
+                fullDateFormat.get()?.format(date).orEmpty()
         }
     }
 

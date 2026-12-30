@@ -8,6 +8,8 @@ import com.folio.files.shizuku.ShizukuFileEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -37,10 +39,16 @@ class ShizukuEngine(
                     message = "Shizuku 服务未就绪"
                 )
             try {
-                val entries = svc.listDirectory(normalized, showHidden).orEmpty()
+                // Fast pipe streaming avoids Binder 1MB TransactionTooLargeException on huge folders
+                val pfd = runCatching { svc.openDirectoryStream(normalized, showHidden) }.getOrNull()
+                val items = if (pfd != null) {
+                    readEntriesFromPipe(pfd, normalized)
+                } else {
+                    svc.listDirectory(normalized, showHidden).orEmpty().map { it.toFileNode() }
+                }
                 DirectoryListing(
                     path = normalized,
-                    items = entries.map { it.toFileNode() },
+                    items = items,
                     accessState = DirectoryAccessState.ACCESSIBLE,
                     backend = StorageBackend.SHIZUKU
                 )
@@ -195,6 +203,47 @@ class ShizukuEngine(
     override suspend fun calculateSize(path: String): Long = withContext(Dispatchers.IO) {
         val svc = controller.getService() ?: return@withContext 0L
         runCatching { svc.calculateSize(PathRouter.normalize(path)) }.getOrDefault(0L)
+    }
+
+    fun invalidateSizeCache(path: String? = null) {
+        val svc = controller.getService() ?: return
+        runCatching { svc.invalidateSizeCache(path) }
+    }
+
+    private suspend fun readEntriesFromPipe(
+        pfd: ParcelFileDescriptor,
+        parentPath: String
+    ): List<FileNode> {
+        val result = ArrayList<FileNode>(64)
+        DataInputStream(
+            BufferedInputStream(ParcelFileDescriptor.AutoCloseInputStream(pfd), 64 * 1024)
+        ).use { input ->
+            while (true) {
+                coroutineContext.ensureActive()
+                val tag = input.read()
+                if (tag <= 0) break
+                val name = input.readUTF()
+                val isDir = input.readBoolean()
+                val size = input.readLong()
+                val lastMod = input.readLong()
+                val isSymlink = input.readBoolean()
+                result.add(
+                    FileNode(
+                        path = PathRouter.resolveChild(parentPath, name),
+                        name = name,
+                        parentPath = parentPath,
+                        isDirectory = isDir,
+                        size = size,
+                        lastModified = lastMod,
+                        extension = PathRouter.extensionOf(name, isDir),
+                        isHidden = name.startsWith("."),
+                        isSymlink = isSymlink,
+                        backend = StorageBackend.SHIZUKU
+                    )
+                )
+            }
+        }
+        return result
     }
 
     override suspend fun computeChecksums(path: String): Result<ChecksumResult> = withContext(Dispatchers.IO) {

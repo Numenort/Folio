@@ -20,4 +20,6 @@ interface IShizukuFileService {
     ParcelFileDescriptor openWrite(String path, boolean truncate) = 13;
     long calculateSize(String path) = 14;
     List<ShizukuFileEntry> search(String rootPath, String query, boolean showHidden, int maxResults) = 15;
+    ParcelFileDescriptor openDirectoryStream(String path, boolean showHidden) = 16;
+    void invalidateSizeCache(String path) = 17;
 }

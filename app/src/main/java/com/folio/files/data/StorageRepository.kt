@@ -23,13 +23,63 @@ class StorageRepository(private val context: Context) {
     @Volatile
     private var appLabelsLoaded = false
 
+    @Volatile
+    private var cachedPrimaryRoot: String? = null
+
+    @Volatile
+    private var cachedVolumes: List<StorageVolumeInfo>? = null
+
+    @Volatile
+    private var cachedAllowedRoots: List<String>? = null
+
+    @Volatile
+    private var cachedShortcuts: List<FavoriteItem>? = null
+
     fun getPrimaryRootPath(): String {
+        cachedPrimaryRoot?.let { return it }
         return try {
             PathRouter.normalize(Environment.getExternalStorageDirectory().absolutePath)
         } catch (_: Exception) {
             PathRouter.DEFAULT_PRIMARY_ROOT
-        }
+        }.also { cachedPrimaryRoot = it }
     }
+
+    /**
+     * Non-blocking snapshot for instant startup / UI thread reads.
+     * Never hits StorageManager IPC or StatFs syscalls on the calling thread.
+     */
+    fun getCachedOrDefaultVolumes(): List<StorageVolumeInfo> {
+        cachedVolumes?.let { return it }
+        val primary = getPrimaryRootPath()
+        return listOf(
+            StorageVolumeInfo(
+                id = "primary",
+                name = "内部存储",
+                rootPath = primary,
+                totalBytes = 0L,
+                freeBytes = 0L,
+                isPrimary = true,
+                isRemovable = false
+            )
+        )
+    }
+
+    fun getCachedShortcuts(): List<FavoriteItem> {
+        cachedShortcuts?.let { return it }
+        val root = getPrimaryRootPath()
+        return listOf(
+            FavoriteItem("$root/Download", "下载", isBuiltIn = true),
+            FavoriteItem("$root/DCIM", "相册", isBuiltIn = true),
+            FavoriteItem("$root/Documents", "文档", isBuiltIn = true)
+        )
+    }
+
+    suspend fun refreshVolumesAndShortcuts(): Pair<List<StorageVolumeInfo>, List<FavoriteItem>> =
+        withContext(Dispatchers.IO) {
+            val vols = getStorageVolumes()
+            val shortcuts = getBuiltInShortcuts()
+            vols to shortcuts
+        }
 
     fun getStorageVolumes(): List<StorageVolumeInfo> {
         val result = ArrayList<StorageVolumeInfo>()
@@ -81,10 +131,16 @@ class StorageRepository(private val context: Context) {
             )
         }
 
-        return result.sortedByDescending { it.isPrimary }
+        return result.sortedByDescending { it.isPrimary }.also { sorted ->
+            cachedVolumes = sorted
+            cachedAllowedRoots = sorted.map { it.rootPath }
+        }
     }
 
-    fun getAllowedRootPaths(): List<String> = getStorageVolumes().map { it.rootPath }
+    fun getAllowedRootPaths(): List<String> {
+        cachedAllowedRoots?.let { return it }
+        return listOf(getPrimaryRootPath())
+    }
 
     fun getBuiltInShortcuts(): List<FavoriteItem> {
         val root = getPrimaryRootPath()
@@ -100,6 +156,7 @@ class StorageRepository(private val context: Context) {
         )
         val alwaysShow = setOf("$root/Download", "$root/DCIM", "$root/Documents")
         return candidates.filter { it.path in alwaysShow || File(it.path).exists() }
+            .also { cachedShortcuts = it }
     }
 
     fun lookupAppLabel(packageName: String): String? {

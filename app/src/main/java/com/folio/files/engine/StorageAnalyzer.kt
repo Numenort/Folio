@@ -7,11 +7,16 @@ import com.folio.files.model.StorageAnalysisState
 import com.folio.files.model.StorageBackend
 import com.folio.files.model.StorageUsageItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -21,6 +26,7 @@ import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.atan2
 import kotlin.math.hypot
 
@@ -288,36 +294,38 @@ class StorageAnalyzer(
 
     /**
      * Streams progressive [StorageAnalysisState] updates for [directoryPath].
-     * Emits immediately from cache when available, or emits throttled live updates during cold scans.
+     * Emits immediately from cache when available; on cold scans fans out across a bounded
+     * 4-worker parallel pool to saturate UFS flash IOPS on multi-core phones.
      */
     fun analyzeDirectory(
         directoryPath: String,
         showHidden: Boolean,
         forceRefresh: Boolean = false
-    ): Flow<StorageAnalysisState> = flow {
+    ): Flow<StorageAnalysisState> = channelFlow {
         val normPath = PathRouter.normalize(directoryPath)
         if (forceRefresh) {
             invalidate(normPath)
+            engine.shizukuEngine.invalidateSizeCache(normPath)
         }
 
         val listing = engine.listDirectory(normPath, showHidden)
         if (listing.accessState != DirectoryAccessState.ACCESSIBLE &&
             listing.accessState != DirectoryAccessState.PARTIAL_SAF_ACCESS
         ) {
-            emit(
+            send(
                 StorageAnalysisState(
                     path = normPath,
                     isScanning = false,
                     errorMessage = listing.message ?: "无法统计该目录空间"
                 )
             )
-            return@flow
+            return@channelFlow
         }
 
         val children = listing.items
         if (children.isEmpty()) {
-            emit(StorageAnalysisState(path = normPath, totalBytes = 0L, isScanning = false))
-            return@flow
+            send(StorageAnalysisState(path = normPath, totalBytes = 0L, isScanning = false))
+            return@channelFlow
         }
 
         // Fast-path check: if every direct child directory is already cached, emit instantly in 0ms!
@@ -351,7 +359,7 @@ class StorageAnalyzer(
             val totalBytes = entries.sumOf { it.bytes }
             val totalFiles = entries.sumOf { it.fileCount }
             subtreeCache[normPath] = SubtreeMetrics(totalBytes, totalFiles, System.currentTimeMillis())
-            emit(
+            send(
                 StorageAnalysisState(
                     path = normPath,
                     totalBytes = totalBytes,
@@ -361,12 +369,12 @@ class StorageAnalyzer(
                     isScanning = false
                 )
             )
-            return@flow
+            return@channelFlow
         }
 
-        // Cold scan: initialize files immediately and scan subdirectories progressively
-        val workingBytes = HashMap<String, Long>(children.size)
-        val workingFiles = HashMap<String, Int>(children.size)
+        // Cold scan: initialize files & cached dirs immediately, then scan uncached subdirs in parallel
+        val workingBytes = ConcurrentHashMap<String, Long>(children.size)
+        val workingFiles = ConcurrentHashMap<String, Int>(children.size)
         for (child in children) {
             if (!child.isDirectory) {
                 workingBytes[child.path] = child.size.coerceAtLeast(0L)
@@ -400,30 +408,38 @@ class StorageAnalyzer(
             )
         }
 
-        emit(buildSnapshot(scanning = true))
+        send(buildSnapshot(scanning = true))
 
-        var lastEmitMs = System.currentTimeMillis()
-        for (child in children) {
-            currentCoroutineContext().ensureActive()
-            if (!child.isDirectory) continue
-            if (subtreeCache.containsKey(child.path)) continue
+        val dirsToScan = children.filter { it.isDirectory && !subtreeCache.containsKey(it.path) }
+        val semaphore = Semaphore(permits = 4)
+        val lastEmitMs = AtomicLong(System.currentTimeMillis())
 
-            val metrics = if (child.backend == StorageBackend.LOCAL_POSIX || child.backend == StorageBackend.SD_CARD) {
-                scanPosixSubtreeBottomUp(child.path)
-            } else {
-                val sz = engine.calculateSize(child.path)
-                val m = SubtreeMetrics(sz, 0, System.currentTimeMillis())
-                subtreeCache[child.path] = m
-                m
-            }
-            workingBytes[child.path] = metrics.totalBytes
-            workingFiles[child.path] = metrics.fileCount
+        coroutineScope {
+            dirsToScan.map { child ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val metrics = if (child.backend == StorageBackend.LOCAL_POSIX ||
+                            child.backend == StorageBackend.SD_CARD
+                        ) {
+                            scanPosixSubtreeBottomUp(child.path)
+                        } else {
+                            val sz = engine.calculateSize(child.path)
+                            val m = SubtreeMetrics(sz, 0, System.currentTimeMillis())
+                            subtreeCache[child.path] = m
+                            m
+                        }
+                        workingBytes[child.path] = metrics.totalBytes
+                        workingFiles[child.path] = metrics.fileCount
 
-            val now = System.currentTimeMillis()
-            if (now - lastEmitMs >= 110L) {
-                lastEmitMs = now
-                emit(buildSnapshot(scanning = true))
-            }
+                        val now = System.currentTimeMillis()
+                        val prev = lastEmitMs.get()
+                        if (now - prev >= 110L && lastEmitMs.compareAndSet(prev, now)) {
+                            trySend(buildSnapshot(scanning = true))
+                        }
+                    }
+                }
+            }.awaitAll()
         }
 
         val finalState = buildSnapshot(scanning = false)
@@ -432,7 +448,7 @@ class StorageAnalyzer(
             fileCount = finalState.totalFileCount,
             scannedAtMs = System.currentTimeMillis()
         )
-        emit(finalState)
+        send(finalState)
     }.flowOn(Dispatchers.IO)
 
     /**

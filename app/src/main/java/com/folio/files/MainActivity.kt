@@ -286,6 +286,19 @@ private fun FolioBrowserScreen(
                             onCloseChartMode = { viewModel.setUsageChartMode(false) }
                         )
                     } else {
+                        val stableOnItemClick = remember(viewModel, listState) {
+                            { node: FileNode -> viewModel.onFileClicked(node, listState.firstVisibleItemIndex) }
+                        }
+                        val stableOnToggleSelect = remember(viewModel) {
+                            { node: FileNode -> viewModel.toggleSelect(node.path) }
+                        }
+                        val stableOnMenuClick = remember {
+                            { node: FileNode -> contextMenuNode = node }
+                        }
+                        val stableOnRefresh = remember(viewModel) {
+                            { viewModel.refreshCurrentDirectory(forceReload = true) }
+                        }
+
                         FileListContent(
                             currentPath = state.currentPath,
                             items = state.items,
@@ -298,16 +311,11 @@ private fun FolioBrowserScreen(
                             listState = listState,
                             gridState = gridState,
                             bottomPaddingDp = bottomSpace,
-                            onRefresh = { viewModel.refreshCurrentDirectory(forceReload = true) },
-                            onItemClick = { node ->
-                                if (node.isDirectory && !state.isSelectionMode) {
-                                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
-                                }
-                                viewModel.onFileClicked(node)
-                            },
-                            onItemLongClick = { node -> viewModel.toggleSelect(node.path) },
-                            onIconClick = { node -> viewModel.toggleSelect(node.path) },
-                            onItemMenuClick = { node -> contextMenuNode = node },
+                            onRefresh = stableOnRefresh,
+                            onItemClick = stableOnItemClick,
+                            onItemLongClick = stableOnToggleSelect,
+                            onIconClick = stableOnToggleSelect,
+                            onItemMenuClick = stableOnMenuClick,
                             onRequestAllFilesPermission = onRequestAllFilesPermission,
                             onOpenAppSafPicker = { showAppSafPicker = true },
                             onRequestDirectSafGrant = { onLaunchSafTreePicker(state.currentPath) },

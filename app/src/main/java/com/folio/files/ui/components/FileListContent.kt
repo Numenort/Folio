@@ -176,8 +176,8 @@ fun FileListContent(
                                 FileGridCell(
                                     node = node,
                                     isSelected = node.path in selectedPaths,
-                                    onClick = { onItemClick(node) },
-                                    onLongClick = { onItemLongClick(node) }
+                                    onItemClick = onItemClick,
+                                    onItemLongClick = onItemLongClick
                                 )
                             }
                         }
@@ -212,10 +212,10 @@ fun FileListContent(
                                     isSelected = node.path in selectedPaths,
                                     compact = compact,
                                     showParentSubpath = isDeepSearch,
-                                    onClick = { onItemClick(node) },
-                                    onLongClick = { onItemLongClick(node) },
-                                    onIconClick = { onIconClick(node) },
-                                    onMenuClick = { onItemMenuClick(node) }
+                                    onItemClick = onItemClick,
+                                    onItemLongClick = onItemLongClick,
+                                    onIconClick = onIconClick,
+                                    onItemMenuClick = onItemMenuClick
                                 )
                             }
                         }
@@ -237,16 +237,20 @@ fun FileListContent(
     }
 }
 
+private val RowIconClipShape = RoundedCornerShape(11.dp)
+private val AppLabelBadgeShape = RoundedCornerShape(5.dp)
+private val GridCellShape = RoundedCornerShape(14.dp)
+
 @Composable
 private fun FileListRow(
     node: FileNode,
     isSelected: Boolean,
     compact: Boolean,
     showParentSubpath: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onIconClick: () -> Unit,
-    onMenuClick: () -> Unit
+    onItemClick: (FileNode) -> Unit,
+    onItemLongClick: (FileNode) -> Unit,
+    onIconClick: (FileNode) -> Unit,
+    onItemMenuClick: (FileNode) -> Unit
 ) {
     val palette = FolioThemeTokens.palette
     val iconSize = if (compact) 34.dp else 42.dp
@@ -262,8 +266,8 @@ private fun FileListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick
+                    onClick = { onItemClick(node) },
+                    onLongClick = { onItemLongClick(node) }
                 )
                 .padding(start = 14.dp, end = 6.dp, top = verticalPad, bottom = verticalPad),
             verticalAlignment = Alignment.CenterVertically
@@ -271,8 +275,8 @@ private fun FileListRow(
             // Tapping icon directly toggles quick selection without waiting for long-press
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(11.dp))
-                    .clickable(onClick = onIconClick)
+                    .clip(RowIconClipShape)
+                    .clickable { onIconClick(node) }
                     .alpha(if (node.isHidden && !isSelected) 0.62f else 1f)
             ) {
                 FileIconBadge(
@@ -297,7 +301,7 @@ private fun FileListRow(
                         Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(AppLabelBadgeShape)
                                 .background(palette.accentSoft)
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
@@ -314,18 +318,26 @@ private fun FileListRow(
                 Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
 
                 val metaText = remember(node.size, node.lastModified, node.isDirectory, showParentSubpath, node.parentPath) {
-                    val parts = ArrayList<String>(3)
-                    if (!node.isDirectory && node.size >= 0L) {
-                        parts.add(FileFormatters.formatSize(node.size))
-                    } else if (node.isDirectory && node.childCount >= 0) {
-                        parts.add("${node.childCount} 项")
+                    buildString(40) {
+                        if (!node.isDirectory && node.size >= 0L) {
+                            append(FileFormatters.formatSize(node.size))
+                        } else if (node.isDirectory && node.childCount >= 0) {
+                            append(node.childCount)
+                            append(" 项")
+                        }
+                        val date = FileFormatters.formatRelativeDate(node.lastModified)
+                        if (date.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(date)
+                        }
+                        if (showParentSubpath) {
+                            val parentLabel = node.parentPath.substringAfterLast('/')
+                            if (parentLabel.isNotEmpty()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(parentLabel)
+                            }
+                        }
                     }
-                    val date = FileFormatters.formatRelativeDate(node.lastModified)
-                    if (date.isNotEmpty()) parts.add(date)
-                    if (showParentSubpath) {
-                        parts.add(node.parentPath.substringAfterLast('/'))
-                    }
-                    parts.joinToString(" · ")
                 }
 
                 if (metaText.isNotEmpty()) {
@@ -340,7 +352,7 @@ private fun FileListRow(
             }
 
             IconButton(
-                onClick = onMenuClick,
+                onClick = { onItemMenuClick(node) },
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
@@ -412,18 +424,18 @@ private fun SmartFileNameText(
 private fun FileGridCell(
     node: FileNode,
     isSelected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onItemClick: (FileNode) -> Unit,
+    onItemLongClick: (FileNode) -> Unit
 ) {
     val palette = FolioThemeTokens.palette
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(GridCellShape)
             .background(if (isSelected) palette.accentSoft.copy(alpha = 0.7f) else palette.surfaceElevated)
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
+                onClick = { onItemClick(node) },
+                onLongClick = { onItemLongClick(node) }
             )
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -487,11 +499,13 @@ private fun FastScrollerOverlay(
             },
         contentAlignment = Alignment.TopEnd
     ) {
-        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-        val yOffset = (scrollFraction * usable).roundToInt()
+        // Read scrollFraction inside Modifier.offset lambda -> layout-phase only, ZERO recompositions during scroll!
         Box(
             modifier = Modifier
-                .offset { IntOffset(0, yOffset) }
+                .offset {
+                    val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+                    IntOffset(0, (scrollFraction * usable).roundToInt())
+                }
                 .width(5.dp)
                 .height(42.dp)
                 .clip(CircleShape)

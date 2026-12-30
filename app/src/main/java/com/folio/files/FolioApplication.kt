@@ -15,6 +15,8 @@ import com.folio.files.engine.ShizukuController
 import com.folio.files.engine.ShizukuEngine
 import com.folio.files.engine.StorageAnalyzer
 import com.folio.files.engine.UnifiedFileEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 class FolioApplication : Application(), ImageLoaderFactory {
 
@@ -33,11 +35,13 @@ class FolioApplication : Application(), ImageLoaderFactory {
     lateinit var fileEngine: UnifiedFileEngine
         private set
 
-    lateinit var storageAnalyzer: StorageAnalyzer
-        private set
+    val storageAnalyzer: StorageAnalyzer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        StorageAnalyzer(fileEngine)
+    }
 
-    lateinit var transferManager: FileTransferManager
-        private set
+    val transferManager: FileTransferManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FileTransferManager(this, fileEngine)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -61,11 +65,9 @@ class FolioApplication : Application(), ImageLoaderFactory {
             allowedRootsProvider = { storageRepository.getAllowedRootPaths() },
             appLabelLookup = { pkg -> storageRepository.lookupAppLabel(pkg) }
         )
-
-        storageAnalyzer = StorageAnalyzer(fileEngine)
-        transferManager = FileTransferManager(this, fileEngine)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .components {
@@ -73,16 +75,19 @@ class FolioApplication : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.22)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_thumbs"))
-                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .maxSizeBytes(96L * 1024L * 1024L)
                     .build()
             }
-            .crossfade(120)
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(4))
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(3))
+            .allowRgb565(true)
+            .crossfade(false)
             .respectCacheHeaders(false)
             .build()
     }

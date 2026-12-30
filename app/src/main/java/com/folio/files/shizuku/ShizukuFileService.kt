@@ -3,6 +3,8 @@ package com.folio.files.shizuku
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
+import java.io.BufferedOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.FileVisitResult
@@ -13,6 +15,8 @@ import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.system.exitProcess
 
 /**
@@ -21,6 +25,9 @@ import kotlin.system.exitProcess
  */
 @Keep
 class ShizukuFileService : IShizukuFileService.Stub {
+
+    private val streamExecutor = Executors.newCachedThreadPool()
+    private val subtreeSizeCache = ConcurrentHashMap<String, Long>()
 
     @Keep
     constructor() : super()
@@ -124,6 +131,8 @@ class ShizukuFileService : IShizukuFileService.Stub {
     override fun rename(fromPath: String, toPath: String): Boolean {
         return try {
             Files.move(Paths.get(fromPath), Paths.get(toPath))
+            invalidateSizeCache(fromPath)
+            invalidateSizeCache(toPath)
             true
         } catch (_: Exception) {
             false
@@ -134,7 +143,7 @@ class ShizukuFileService : IShizukuFileService.Stub {
         val root = Paths.get(path)
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return true
         return try {
-            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            val ok = if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
                 Files.deleteIfExists(root)
             } else {
                 Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
@@ -150,6 +159,8 @@ class ShizukuFileService : IShizukuFileService.Stub {
                 })
                 true
             }
+            if (ok) invalidateSizeCache(path)
+            ok
         } catch (_: Exception) {
             false
         }
@@ -186,6 +197,7 @@ class ShizukuFileService : IShizukuFileService.Stub {
                     }
                 })
             }
+            invalidateSizeCache(toPath)
             true
         } catch (_: Exception) {
             false
@@ -202,6 +214,8 @@ class ShizukuFileService : IShizukuFileService.Stub {
             } else {
                 Files.move(src, dst)
             }
+            invalidateSizeCache(fromPath)
+            invalidateSizeCache(toPath)
             true
         } catch (_: Exception) {
             // Cross-device move fallback: copy then delete
@@ -245,32 +259,123 @@ class ShizukuFileService : IShizukuFileService.Stub {
             val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or
                 ParcelFileDescriptor.MODE_CREATE or
                 if (truncate) ParcelFileDescriptor.MODE_TRUNCATE else 0
+            invalidateSizeCache(path)
             ParcelFileDescriptor.open(file, mode)
         } catch (_: Exception) {
             null
         }
     }
 
+    /**
+     * Streams directory entries over a binary ParcelFileDescriptor pipe to completely avoid
+     * Android's 1MB Binder transaction limit on massive folders (e.g. 20,000+ WeChat cache files).
+     */
+    override fun openDirectoryStream(path: String, showHidden: Boolean): ParcelFileDescriptor? {
+        val dirPath = Paths.get(path)
+        if (!Files.exists(dirPath) || !Files.isDirectory(dirPath)) return null
+        return try {
+            val pipe = ParcelFileDescriptor.createPipe()
+            val readEnd = pipe[0]
+            val writeEnd = pipe[1]
+            streamExecutor.execute {
+                try {
+                    DataOutputStream(
+                        BufferedOutputStream(
+                            ParcelFileDescriptor.AutoCloseOutputStream(writeEnd),
+                            64 * 1024
+                        )
+                    ).use { out ->
+                        Files.newDirectoryStream(dirPath).use { stream ->
+                            for (child in stream) {
+                                val name = child.fileName?.toString() ?: continue
+                                if (!showHidden && name.startsWith(".")) continue
+                                try {
+                                    val attrs = Files.readAttributes(
+                                        child,
+                                        BasicFileAttributes::class.java,
+                                        LinkOption.NOFOLLOW_LINKS
+                                    )
+                                    val isSymlink = attrs.isSymbolicLink
+                                    val isDir = if (isSymlink) Files.isDirectory(child) else attrs.isDirectory
+                                    out.writeByte(1)
+                                    out.writeUTF(name)
+                                    out.writeBoolean(isDir)
+                                    out.writeLong(if (isDir) -1L else attrs.size())
+                                    out.writeLong(attrs.lastModifiedTime().toMillis())
+                                    out.writeBoolean(isSymlink)
+                                } catch (_: Exception) {
+                                    // Skip unreadable entry
+                                }
+                            }
+                        }
+                        out.writeByte(0) // EOF marker
+                        out.flush()
+                    }
+                } catch (_: Exception) {
+                    runCatching { writeEnd.close() }
+                }
+            }
+            readEnd
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun invalidateSizeCache(path: String?) {
+        if (path.isNullOrBlank()) {
+            subtreeSizeCache.clear()
+            return
+        }
+        val norm = path.trimEnd('/')
+        val keys = subtreeSizeCache.keys.filter { key ->
+            key == norm || key.startsWith("$norm/") || norm.startsWith("$key/")
+        }
+        for (k in keys) subtreeSizeCache.remove(k)
+    }
+
     override fun calculateSize(path: String): Long {
-        val root = Paths.get(path)
-        if (!Files.exists(root)) return 0L
-        if (!Files.isDirectory(root)) return Files.size(root)
-        var total = 0L
+        val norm = path.trimEnd('/')
+        subtreeSizeCache[norm]?.let { return it }
+        val root = Paths.get(norm)
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return 0L
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            return runCatching { Files.size(root) }.getOrDefault(0L)
+        }
+        val stack = ArrayDeque<Pair<String, LongArray>>()
         try {
             Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
+                    stack.addLast(dir.toString().trimEnd('/') to longArrayOf(0L))
+                    return FileVisitResult.CONTINUE
+                }
+
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    total += attrs.size()
+                    if (!attrs.isSymbolicLink && stack.isNotEmpty()) {
+                        stack.last().second[0] += attrs.size()
+                    }
                     return FileVisitResult.CONTINUE
                 }
 
                 override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult {
                     return FileVisitResult.CONTINUE
                 }
+
+                override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                    if (stack.isNotEmpty()) {
+                        val (dirPathStr, acc) = stack.removeLast()
+                        subtreeSizeCache[dirPathStr] = acc[0]
+                        if (stack.isNotEmpty()) {
+                            stack.last().second[0] += acc[0]
+                        }
+                    }
+                    return FileVisitResult.CONTINUE
+                }
             })
         } catch (_: Exception) {
-            // Return partial accumulated size
+            // Return cached or partial total
         }
-        return total
+        return subtreeSizeCache[norm] ?: 0L
     }
 
     override fun search(
