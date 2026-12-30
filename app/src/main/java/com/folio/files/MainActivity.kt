@@ -38,10 +38,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.folio.files.engine.TrashedItem
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
+import com.folio.files.model.SearchScopeMode
+import com.folio.files.model.TransferOpType
 import com.folio.files.ui.components.AnalyticsSubTab
 import com.folio.files.ui.components.AnalyticsTabStrip
 import com.folio.files.ui.components.AppSafPickerSheet
+import com.folio.files.ui.components.BatchRenameSheet
 import com.folio.files.ui.components.ClipboardFloatingPill
+import com.folio.files.ui.components.ContentSearchResultsView
 import com.folio.files.ui.components.CreateActionFab
 import com.folio.files.ui.components.CreateNewMenuSheet
 import com.folio.files.ui.components.DeleteConfirmDialog
@@ -57,7 +61,11 @@ import com.folio.files.ui.components.RecentsFilesView
 import com.folio.files.ui.components.SelectionActionDock
 import com.folio.files.ui.components.SidebarDrawer
 import com.folio.files.ui.components.SortAndViewBottomSheet
+import com.folio.files.ui.components.SplitPaneSide
+import com.folio.files.ui.components.SplitPaneView
 import com.folio.files.ui.components.StorageDonutView
+import com.folio.files.ui.components.TagPickerBottomSheet
+import com.folio.files.ui.components.TaggedFilesScreen
 import com.folio.files.ui.components.TextInputDialog
 import com.folio.files.ui.components.TopBrowserBar
 import com.folio.files.ui.components.TrashScreen
@@ -186,6 +194,8 @@ private fun FolioBrowserScreen(
     var showAppSafPicker by remember { mutableStateOf(false) }
     var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
     var renameTarget by remember { mutableStateOf<FileNode?>(null) }
+    var batchRenameTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var tagTargets by remember { mutableStateOf<List<FileNode>?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileNode>?>(null) }
     var trashPermanentTargets by remember { mutableStateOf<List<TrashedItem>?>(null) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
@@ -211,6 +221,8 @@ private fun FolioBrowserScreen(
         state.inspectorState != null ||
         state.isSelectionMode ||
         state.isSearchActive ||
+        state.activeTagView != null ||
+        state.isSplitPaneMode ||
         state.isTrashMode ||
         state.isRecentsMode ||
         state.isUsageChartMode ||
@@ -241,13 +253,20 @@ private fun FolioBrowserScreen(
                 isUsageChartMode = state.isUsageChartMode,
                 isRecentsMode = state.isRecentsMode,
                 isTrashMode = state.isTrashMode,
+                isSplitPaneMode = state.isSplitPaneMode,
+                activeTagView = state.activeTagView,
+                tagCounts = state.tagCounts,
                 trashSummary = state.trashSummary,
                 isLanServerRunning = state.lanServerState.isRunning,
                 currentRefreshRateHz = currentRefreshRateHz,
                 maxRefreshRateHz = maxRefreshRateHz,
                 onNavigate = { target ->
-                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
-                    viewModel.navigateTo(target)
+                    if (state.isSplitPaneMode && state.activeSplitPane == SplitPaneSide.BOTTOM) {
+                        viewModel.navigateSecondaryPane(target)
+                    } else {
+                        viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                        viewModel.navigateTo(target)
+                    }
                     scope.launch { drawerState.close() }
                 },
                 onOpenRecents = {
@@ -260,6 +279,14 @@ private fun FolioBrowserScreen(
                 },
                 onOpenLanTransfer = {
                     viewModel.setLanTransferVisible(true)
+                    scope.launch { drawerState.close() }
+                },
+                onToggleSplitPane = {
+                    viewModel.toggleSplitPaneMode()
+                    scope.launch { drawerState.close() }
+                },
+                onOpenTag = { tag ->
+                    viewModel.openTagView(tag)
                     scope.launch { drawerState.close() }
                 },
                 onOpenStorageAnalyzer = { rootPath ->
@@ -280,11 +307,15 @@ private fun FolioBrowserScreen(
                         activeTabId = state.activeTabId,
                         isSearchActive = state.isSearchActive,
                         searchQuery = state.searchQuery,
-                        isDeepSearch = state.isDeepSearch,
+                        searchScopeMode = state.searchScopeMode,
+                        searchFilter = state.searchFilter,
+                        contentSearchCaseSensitive = state.contentSearchState.caseSensitive,
+                        contentSearchRegex = state.contentSearchState.useRegex,
                         isSearchingDeep = state.isSearchingDeep,
                         itemCount = when {
                             state.isTrashMode -> state.trashedItems.size
                             state.isRecentsMode -> state.recentFiles.size
+                            state.activeTagView != null -> state.taggedFiles.size
                             else -> state.items.size
                         },
                         transferTask = state.transferTask,
@@ -292,9 +323,12 @@ private fun FolioBrowserScreen(
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
                         isTrashMode = state.isTrashMode,
+                        isSplitPaneMode = state.isSplitPaneMode,
+                        activeTagTitle = state.activeTagView?.label,
                         isLanServerRunning = state.lanServerState.isRunning,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
+                        onToggleSplitPane = viewModel::toggleSplitPaneMode,
                         onBreadcrumbClick = { path ->
                             viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
                             viewModel.navigateTo(path)
@@ -302,7 +336,10 @@ private fun FolioBrowserScreen(
                         onBreadcrumbLongClick = { showPathJumpDialog = true },
                         onToggleSearch = viewModel::setSearchActive,
                         onSearchQueryChange = viewModel::updateSearchQuery,
-                        onToggleDeepSearch = viewModel::setDeepSearch,
+                        onSelectSearchScope = viewModel::selectSearchScope,
+                        onUpdateSearchFilter = viewModel::updateSearchFilter,
+                        onToggleContentCaseSensitive = viewModel::toggleContentCaseSensitive,
+                        onToggleContentRegex = viewModel::toggleContentRegex,
                         onOpenSortSheet = { showSortSheet = true },
                         onToggleUsageChart = viewModel::toggleUsageChartMode,
                         onToggleTabStrip = {
@@ -339,7 +376,63 @@ private fun FolioBrowserScreen(
                         else -> 88
                     }
 
-                    if (state.isTrashMode) {
+                    val activeTag = state.activeTagView
+                    if (state.isSearchActive && state.searchScopeMode == SearchScopeMode.CONTENT_GREP) {
+                        ContentSearchResultsView(
+                            state = state.contentSearchState,
+                            searchRootPath = state.currentPath,
+                            onOpenFile = viewModel::openTextPreview,
+                            onLocateFolder = viewModel::locateNodeFolder
+                        )
+                    } else if (state.isSplitPaneMode) {
+                        SplitPaneView(
+                            topPath = state.currentPath,
+                            topTitle = state.breadcrumbs.lastOrNull()?.label ?: "内部存储",
+                            topCanGoUp = state.breadcrumbs.size > 1,
+                            topItems = state.items,
+                            topSelectedPaths = state.selectedPaths,
+                            topLoading = state.isLoading,
+                            bottomState = state.secondaryPane,
+                            activePane = state.activeSplitPane,
+                            tagsByPath = state.tagsByPath,
+                            onActivatePane = viewModel::setActiveSplitPane,
+                            onTopNavigateUp = { viewModel.navigateUp() },
+                            onTopItemClick = { node -> viewModel.onFileClicked(node) },
+                            onTopItemLongClick = { node -> viewModel.onItemLongClick(node) },
+                            onTopClearSelection = viewModel::clearSelection,
+                            onBottomNavigateUp = { viewModel.navigateSecondaryUp() },
+                            onBottomItemClick = viewModel::onSecondaryItemClick,
+                            onBottomItemLongClick = { node -> viewModel.toggleSecondarySelect(node.path) },
+                            onBottomClearSelection = viewModel::clearSecondarySelection,
+                            onCopyTopToBottom = { viewModel.transferAcrossSplitPanes(SplitPaneSide.TOP, TransferOpType.COPY) },
+                            onMoveTopToBottom = { viewModel.transferAcrossSplitPanes(SplitPaneSide.TOP, TransferOpType.MOVE) },
+                            onCopyBottomToTop = { viewModel.transferAcrossSplitPanes(SplitPaneSide.BOTTOM, TransferOpType.COPY) },
+                            onMoveBottomToTop = { viewModel.transferAcrossSplitPanes(SplitPaneSide.BOTTOM, TransferOpType.MOVE) },
+                            onSwapPanes = viewModel::swapSplitPanes,
+                            onSyncBottomToTop = viewModel::syncSecondaryToPrimary,
+                            onCloseSplitMode = { viewModel.setSplitPaneMode(false) }
+                        )
+                    } else if (activeTag != null) {
+                        TaggedFilesScreen(
+                            activeTag = activeTag,
+                            tagCounts = state.tagCounts,
+                            files = state.taggedFiles,
+                            tagsByPath = state.tagsByPath,
+                            isLoading = state.isLoadingTaggedFiles,
+                            onSelectTag = viewModel::openTagView,
+                            onFileClick = { node ->
+                                if (node.isDirectory) {
+                                    viewModel.closeTagView()
+                                    viewModel.navigateTo(node.path)
+                                } else {
+                                    viewModel.onFileClicked(node, contextList = state.taggedFiles)
+                                }
+                            },
+                            onLocateFolder = viewModel::locateNodeFolder,
+                            onRemoveTag = viewModel::removeTagFromNode,
+                            onDeleteFile = { node -> deleteTargets = listOf(node) }
+                        )
+                    } else if (state.isTrashMode) {
                         TrashScreen(
                             items = state.trashedItems,
                             isLoading = state.isLoadingTrash,
@@ -424,6 +517,7 @@ private fun FolioBrowserScreen(
                             currentPath = state.currentPath,
                             items = state.items,
                             selectedPaths = state.selectedPaths,
+                            tagsByPath = state.tagsByPath,
                             viewDensity = state.viewDensity,
                             isLoading = state.isLoading,
                             isDeepSearch = state.isSearchActive && state.isDeepSearch,
@@ -444,23 +538,27 @@ private fun FolioBrowserScreen(
                         )
                     }
 
-                    SelectionActionDock(
-                        selectedCount = state.selectedPaths.size,
-                        canRenameSingle = state.selectedPaths.size == 1,
-                        isRangePickMode = state.isRangePickMode,
-                        onRangeSelect = viewModel::triggerRangeSelectButton,
-                        onInvertSelection = viewModel::invertSelection,
-                        onSelectAll = viewModel::selectAll,
-                        onClearSelection = viewModel::clearSelection,
-                        onCopy = viewModel::copySelected,
-                        onCut = viewModel::cutSelected,
-                        onCompressZip = { compressTargets = viewModel.getSelectedNodes() },
-                        onRename = { renameTarget = viewModel.getSelectedNodes().firstOrNull() },
-                        onDelete = { deleteTargets = viewModel.getSelectedNodes() },
-                        onShare = viewModel::shareSelected,
-                        onInspect = { viewModel.getSelectedNodes().firstOrNull()?.let(viewModel::openInspector) },
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    )
+                    if (!state.isSplitPaneMode) {
+                        SelectionActionDock(
+                            selectedCount = state.selectedPaths.size,
+                            canRenameSingle = state.selectedPaths.size == 1,
+                            isRangePickMode = state.isRangePickMode,
+                            onRangeSelect = viewModel::triggerRangeSelectButton,
+                            onInvertSelection = viewModel::invertSelection,
+                            onSelectAll = viewModel::selectAll,
+                            onClearSelection = viewModel::clearSelection,
+                            onCopy = viewModel::copySelected,
+                            onCut = viewModel::cutSelected,
+                            onCompressZip = { compressTargets = viewModel.getSelectedNodes() },
+                            onEditTags = { tagTargets = viewModel.getSelectedNodes() },
+                            onRename = { renameTarget = viewModel.getSelectedNodes().firstOrNull() },
+                            onBatchRename = { batchRenameTargets = viewModel.getSelectedNodes() },
+                            onDelete = { deleteTargets = viewModel.getSelectedNodes() },
+                            onShare = viewModel::shareSelected,
+                            onInspect = { viewModel.getSelectedNodes().firstOrNull()?.let(viewModel::openInspector) },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
 
                     ClipboardFloatingPill(
                         clipboard = state.clipboard,
@@ -468,6 +566,8 @@ private fun FolioBrowserScreen(
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
+                            !state.isSplitPaneMode &&
+                            state.activeTagView == null &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onPaste = viewModel::pasteIntoCurrentDir,
                         onClear = viewModel::clearClipboard,
@@ -479,6 +579,9 @@ private fun FolioBrowserScreen(
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
+                            !state.isSplitPaneMode &&
+                            state.activeTagView == null &&
+                            !(state.isSearchActive && state.searchScopeMode == SearchScopeMode.CONTENT_GREP) &&
                             state.clipboard == null &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
                         onClick = { showCreateMenu = true },
@@ -598,10 +701,12 @@ private fun FolioBrowserScreen(
             node = node,
             isPinned = viewModel.isPinnedFavorite(node.path),
             onOpenInNewTab = { viewModel.openNewTab(node.path) },
+            onOpenInBottomSplit = { viewModel.openInBottomSplit(node.path) },
             onOpenExternally = { viewModel.openExternally(node) },
             onBrowseZip = { viewModel.openZipBrowser(node) },
             onExtractZip = { viewModel.extractZipNodeDirect(node) },
             onCompressZip = { compressTargets = listOf(node) },
+            onEditTags = { tagTargets = listOf(node) },
             onCopy = {
                 viewModel.clearSelection()
                 viewModel.toggleSelect(node.path)
@@ -635,6 +740,29 @@ private fun FolioBrowserScreen(
             onConfirm = { newName -> viewModel.renameNode(node, newName) },
             onDismiss = { renameTarget = null }
         )
+    }
+
+    batchRenameTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            BatchRenameSheet(
+                targets = targets,
+                existingSiblingNames = viewModel.getExistingSiblingNames(),
+                onConfirm = viewModel::executeBatchRename,
+                onDismiss = { batchRenameTargets = null }
+            )
+        }
+    }
+
+    tagTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            TagPickerBottomSheet(
+                targets = targets,
+                tagsByPath = state.tagsByPath,
+                onToggleTag = { color -> viewModel.toggleTagForNodes(targets, color) },
+                onClearAllTags = { viewModel.clearTagsForNodes(targets) },
+                onDismiss = { tagTargets = null }
+            )
+        }
     }
 
     compressTargets?.let { targets ->

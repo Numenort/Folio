@@ -28,12 +28,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -238,10 +240,12 @@ fun ItemContextMenuSheet(
     node: FileNode,
     isPinned: Boolean,
     onOpenInNewTab: () -> Unit,
+    onOpenInBottomSplit: () -> Unit = {},
     onOpenExternally: () -> Unit,
     onBrowseZip: () -> Unit,
     onExtractZip: () -> Unit,
     onCompressZip: () -> Unit,
+    onEditTags: () -> Unit = {},
     onCopy: () -> Unit,
     onCut: () -> Unit,
     onRename: () -> Unit,
@@ -292,6 +296,9 @@ fun ItemContextMenuSheet(
                 ContextMenuRow(Icons.Rounded.Tab, "在新标签页中打开", palette.textPrimary) {
                     onDismiss(); onOpenInNewTab()
                 }
+                ContextMenuRow(Icons.Rounded.ViewAgenda, "在双栏下半屏打开", palette.textPrimary) {
+                    onDismiss(); onOpenInBottomSplit()
+                }
                 ContextMenuRow(
                     Icons.Rounded.PushPin,
                     if (isPinned) "从侧边收藏夹移除" else "固定到侧边收藏夹",
@@ -314,6 +321,9 @@ fun ItemContextMenuSheet(
                 ContextMenuRow(Icons.Rounded.Share, "分享文件", palette.textPrimary) {
                     onDismiss(); onShare()
                 }
+            }
+            ContextMenuRow(Icons.AutoMirrored.Rounded.Label, "彩色标签", palette.textPrimary) {
+                onDismiss(); onEditTags()
             }
             ContextMenuRow(Icons.Rounded.FolderZip, "打包压缩为 ZIP", palette.textPrimary) {
                 onDismiss(); onCompressZip()

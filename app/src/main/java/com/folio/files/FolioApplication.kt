@@ -6,9 +6,11 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.folio.files.data.FileTagsStore
 import com.folio.files.data.FileTransferManager
 import com.folio.files.data.FolioPreferences
 import com.folio.files.data.StorageRepository
+import java.io.File
 import com.folio.files.engine.PosixLocalEngine
 import com.folio.files.engine.SafDocumentEngine
 import com.folio.files.engine.ShizukuController
@@ -46,6 +48,10 @@ class FolioApplication : Application(), ImageLoaderFactory {
 
     val lanTransferController: LanTransferController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         LanTransferController(this) { storageRepository.getAllowedRootPaths() }
+    }
+
+    val tagsStore: FileTagsStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FileTagsStore(File(filesDir, "folio_tags.json"))
     }
 
     override fun onCreate() {

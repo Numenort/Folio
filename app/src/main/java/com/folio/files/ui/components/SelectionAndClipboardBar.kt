@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
@@ -64,7 +65,9 @@ fun SelectionActionDock(
     onCopy: () -> Unit,
     onCut: () -> Unit,
     onCompressZip: () -> Unit,
+    onEditTags: () -> Unit = {},
     onRename: () -> Unit,
+    onBatchRename: () -> Unit = {},
     onDelete: () -> Unit,
     onShare: () -> Unit,
     onInspect: () -> Unit,
@@ -177,10 +180,12 @@ fun SelectionActionDock(
                     DockActionItem(Icons.Rounded.ContentCopy, "复制", palette.textPrimary, onCopy)
                     DockActionItem(Icons.Rounded.ContentCut, "剪切", palette.textPrimary, onCut)
                     DockActionItem(Icons.Rounded.FolderZip, "压缩", palette.textPrimary, onCompressZip)
+                    DockActionItem(Icons.AutoMirrored.Rounded.Label, "标签", palette.textPrimary, onEditTags)
                     if (canRenameSingle) {
-                        DockActionItem(Icons.Rounded.DriveFileRenameOutline, "重命名", palette.textPrimary, onRename)
+                        DockActionItem(Icons.Rounded.DriveFileRenameOutline, "改名", palette.textPrimary, onRename)
                         DockActionItem(Icons.Rounded.Info, "属性", palette.textPrimary, onInspect)
                     } else {
+                        DockActionItem(Icons.Rounded.DriveFileRenameOutline, "批量改名", palette.accent, onBatchRename)
                         DockActionItem(Icons.Rounded.Share, "分享", palette.textPrimary, onShare)
                     }
                     DockActionItem(Icons.Rounded.DeleteOutline, "删除", palette.danger, onDelete)
@@ -310,7 +315,7 @@ private fun DockActionItem(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(

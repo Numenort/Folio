@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.R
 import com.folio.files.data.AppThemeMode
+import com.folio.files.data.FinderTagColor
 import com.folio.files.engine.TrashSummary
 import com.folio.files.model.FavoriteItem
 import com.folio.files.model.ShizukuStatus
@@ -70,6 +72,9 @@ fun SidebarDrawer(
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
     isTrashMode: Boolean = false,
+    isSplitPaneMode: Boolean = false,
+    activeTagView: FinderTagColor? = null,
+    tagCounts: Map<FinderTagColor, Int> = emptyMap(),
     trashSummary: TrashSummary = TrashSummary(),
     isLanServerRunning: Boolean = false,
     currentRefreshRateHz: Int = 60,
@@ -78,6 +83,8 @@ fun SidebarDrawer(
     onOpenRecents: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenLanTransfer: () -> Unit,
+    onToggleSplitPane: () -> Unit = {},
+    onOpenTag: (FinderTagColor) -> Unit = {},
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit
@@ -144,7 +151,8 @@ fun SidebarDrawer(
             SectionHeader("存储位置")
 
             volumes.forEach { volume ->
-                val isSelected = !isUsageChartMode && !isRecentsMode && !isTrashMode && currentPath == volume.rootPath
+                val isSelected = !isUsageChartMode && !isRecentsMode && !isTrashMode &&
+                    !isSplitPaneMode && activeTagView == null && currentPath == volume.rootPath
                 VolumeCardRow(
                     volume = volume,
                     selected = isSelected,
@@ -153,6 +161,15 @@ fun SidebarDrawer(
             }
 
             Spacer(Modifier.height(4.dp))
+            DrawerNavItem(
+                icon = Icons.Rounded.ViewAgenda,
+                iconTint = Color(0xFF6366F1),
+                label = "上下双栏分屏",
+                badge = if (isSplitPaneMode) "已开启" else "跨栏快传",
+                badgeColor = Color(0xFF6366F1),
+                selected = isSplitPaneMode,
+                onClick = onToggleSplitPane
+            )
             DrawerNavItem(
                 icon = Icons.Rounded.Devices,
                 iconTint = if (isLanServerRunning) palette.success else Color(0xFF10B981),
@@ -187,6 +204,45 @@ fun SidebarDrawer(
                 selected = isTrashMode,
                 onClick = onOpenTrash
             )
+
+            Spacer(Modifier.height(10.dp))
+            SectionHeader("彩色标签")
+            FinderTagColor.entries.forEach { tag ->
+                val count = tagCounts[tag] ?: 0
+                val isSelected = activeTagView == tag
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 1.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) tag.color.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { onOpenTag(tag) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(tag.color)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = tag.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) tag.color else palette.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (count > 0) {
+                        Text(
+                            text = "$count",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                }
+            }
 
             Spacer(Modifier.height(10.dp))
             SectionHeader("应用数据目录")

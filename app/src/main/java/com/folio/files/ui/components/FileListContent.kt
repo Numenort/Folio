@@ -68,6 +68,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.folio.files.data.FinderTagColor
+import com.folio.files.engine.PathRouter
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
 import com.folio.files.model.ShizukuStatus
@@ -82,6 +84,7 @@ fun FileListContent(
     currentPath: String,
     items: List<FileNode>,
     selectedPaths: Set<String>,
+    tagsByPath: Map<String, Set<FinderTagColor>> = emptyMap(),
     viewDensity: ViewDensity,
     isLoading: Boolean,
     isDeepSearch: Boolean,
@@ -185,6 +188,7 @@ fun FileListContent(
                                 FileGridCell(
                                     node = node,
                                     isSelected = node.path in selectedPaths,
+                                    tags = tagsByPath[PathRouter.normalize(node.path)].orEmpty(),
                                     onItemClick = onItemClick,
                                     onItemLongClick = onItemLongClick
                                 )
@@ -225,6 +229,7 @@ fun FileListContent(
                                 FileListRow(
                                     node = node,
                                     isSelected = node.path in selectedPaths,
+                                    tags = tagsByPath[PathRouter.normalize(node.path)].orEmpty(),
                                     compact = compact,
                                     showParentSubpath = isDeepSearch,
                                     onItemClick = onItemClick,
@@ -260,6 +265,7 @@ private val GridCellShape = RoundedCornerShape(14.dp)
 private fun FileListRow(
     node: FileNode,
     isSelected: Boolean,
+    tags: Set<FinderTagColor>,
     compact: Boolean,
     showParentSubpath: Boolean,
     onItemClick: (FileNode) -> Unit,
@@ -318,7 +324,7 @@ private fun FileListRow(
         Spacer(Modifier.width(13.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            if (node.appLabel == null) {
+            if (node.appLabel == null && tags.isEmpty()) {
                 SmartFileNameText(
                     name = node.name,
                     isDirectory = node.isDirectory,
@@ -334,19 +340,25 @@ private fun FileListRow(
                         compact = compact,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(AppLabelBadgeShape)
-                            .background(palette.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = node.appLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                            maxLines = 1
-                        )
+                    if (tags.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        FinderTagDots(tags = tags)
+                    }
+                    if (node.appLabel != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(AppLabelBadgeShape)
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = node.appLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -466,6 +478,7 @@ private fun SmartFileNameText(
 private fun FileGridCell(
     node: FileNode,
     isSelected: Boolean,
+    tags: Set<FinderTagColor>,
     onItemClick: (FileNode) -> Unit,
     onItemLongClick: (FileNode) -> Unit
 ) {
@@ -493,6 +506,15 @@ private fun FileGridCell(
                 isSelected = isSelected,
                 size = 64.dp
             )
+            if (tags.isNotEmpty()) {
+                FinderTagDots(
+                    tags = tags,
+                    dotSize = 7.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(

@@ -32,9 +32,11 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,7 +45,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,8 +59,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.files.data.FinderTagColor
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
+import com.folio.files.model.CategoryFilterPreset
+import com.folio.files.model.FileSearchFilter
+import com.folio.files.model.SearchScopeMode
+import com.folio.files.model.SizeFilterPreset
+import com.folio.files.model.TimeFilterPreset
 import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.ui.theme.FolioThemeTokens
@@ -67,7 +78,10 @@ fun TopBrowserBar(
     activeTabId: String,
     isSearchActive: Boolean,
     searchQuery: String,
-    isDeepSearch: Boolean,
+    searchScopeMode: SearchScopeMode = SearchScopeMode.CURRENT_DIR,
+    searchFilter: FileSearchFilter = FileSearchFilter(),
+    contentSearchCaseSensitive: Boolean = false,
+    contentSearchRegex: Boolean = false,
     isSearchingDeep: Boolean,
     itemCount: Int,
     transferTask: TransferTask?,
@@ -75,14 +89,20 @@ fun TopBrowserBar(
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
     isTrashMode: Boolean = false,
+    isSplitPaneMode: Boolean = false,
+    activeTagTitle: String? = null,
     isLanServerRunning: Boolean = false,
     onOpenDrawer: () -> Unit,
     onOpenLanTransfer: () -> Unit = {},
+    onToggleSplitPane: () -> Unit = {},
     onBreadcrumbClick: (String) -> Unit,
     onBreadcrumbLongClick: () -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onToggleDeepSearch: (Boolean) -> Unit,
+    onSelectSearchScope: (SearchScopeMode) -> Unit = {},
+    onUpdateSearchFilter: ((FileSearchFilter) -> FileSearchFilter) -> Unit = {},
+    onToggleContentCaseSensitive: () -> Unit = {},
+    onToggleContentRegex: () -> Unit = {},
     onOpenSortSheet: () -> Unit,
     onToggleUsageChart: () -> Unit,
     onToggleTabStrip: () -> Unit,
@@ -102,10 +122,16 @@ fun TopBrowserBar(
         if (isSearchActive) {
             SearchTopRow(
                 query = searchQuery,
-                isDeepSearch = isDeepSearch,
+                scopeMode = searchScopeMode,
+                filter = searchFilter,
+                contentCaseSensitive = contentSearchCaseSensitive,
+                contentRegex = contentSearchRegex,
                 isSearchingDeep = isSearchingDeep,
                 onQueryChange = onSearchQueryChange,
-                onToggleDeepSearch = onToggleDeepSearch,
+                onSelectScope = onSelectSearchScope,
+                onUpdateFilter = onUpdateSearchFilter,
+                onToggleContentCaseSensitive = onToggleContentCaseSensitive,
+                onToggleContentRegex = onToggleContentRegex,
                 onClose = { onToggleSearch(false) }
             )
         } else {
@@ -114,10 +140,10 @@ fun TopBrowserBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onOpenDrawer) {
+                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Menu,
                         contentDescription = "打开侧边栏",
@@ -126,7 +152,7 @@ fun TopBrowserBar(
                 }
 
                 // Active folder title + count
-                val isSpecialView = isRecentsMode || isTrashMode
+                val isSpecialView = isRecentsMode || isTrashMode || activeTagTitle != null
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -135,12 +161,14 @@ fun TopBrowserBar(
                             onClick = { if (!isSpecialView) onBreadcrumbLongClick() },
                             onLongClick = { if (!isSpecialView) onBreadcrumbLongClick() }
                         )
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = when {
                             isTrashMode -> "本地回收站"
                             isRecentsMode -> "最近文件"
+                            activeTagTitle != null -> "标签 · $activeTagTitle"
+                            isSplitPaneMode -> "上下双栏分屏"
                             else -> breadcrumbs.lastOrNull()?.label ?: "Folio"
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -152,6 +180,8 @@ fun TopBrowserBar(
                         text = when {
                             isTrashMode -> "保留 30 天 · $itemCount 项"
                             isRecentsMode -> "按修改时间排序 · $itemCount 项"
+                            activeTagTitle != null -> "跨目录聚合 · $itemCount 项"
+                            isSplitPaneMode -> "长按选中后可一键跨栏复制/移动"
                             else -> "$itemCount 项"
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -160,11 +190,21 @@ fun TopBrowserBar(
                     )
                 }
 
-                IconButton(onClick = onOpenLanTransfer) {
+                IconButton(onClick = onToggleSplitPane, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.ViewAgenda,
+                        contentDescription = "上下双栏分屏",
+                        tint = if (isSplitPaneMode) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(onClick = onOpenLanTransfer, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Devices,
                         contentDescription = "局域网快传",
-                        tint = if (isLanServerRunning) palette.success else palette.textPrimary
+                        tint = if (isLanServerRunning) palette.success else palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -173,12 +213,12 @@ fun TopBrowserBar(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onToggleTabStrip)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(21.dp)
                             .border(
                                 width = 1.6.dp,
                                 color = if (tabs.size > 1 || showTabStrip) palette.accent else palette.textSecondary,
@@ -195,33 +235,36 @@ fun TopBrowserBar(
                     }
                 }
 
-                IconButton(onClick = onToggleUsageChart) {
+                IconButton(onClick = onToggleUsageChart, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.DonutLarge,
                         contentDescription = "空间占用圆环",
-                        tint = if (isUsageChartMode) palette.accent else palette.textPrimary
+                        tint = if (isUsageChartMode) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
-                IconButton(onClick = { onToggleSearch(true) }) {
+                IconButton(onClick = { onToggleSearch(true) }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "搜索",
-                        tint = palette.textPrimary
+                        tint = if (searchFilter.isActive) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
-                IconButton(onClick = onOpenSortSheet) {
+                IconButton(onClick = onOpenSortSheet, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "排序与视图",
-                        tint = palette.textPrimary
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
             // Desktop-style horizontal Breadcrumb Bar
-            if (!isRecentsMode && !isTrashMode) {
+            if (!isRecentsMode && !isTrashMode && activeTagTitle == null && !isSplitPaneMode) {
                 BreadcrumbStrip(
                     breadcrumbs = breadcrumbs,
                     onSegmentClick = onBreadcrumbClick,
@@ -384,14 +427,21 @@ private fun TabStripRow(
 @Composable
 private fun SearchTopRow(
     query: String,
-    isDeepSearch: Boolean,
+    scopeMode: SearchScopeMode,
+    filter: FileSearchFilter,
+    contentCaseSensitive: Boolean,
+    contentRegex: Boolean,
     isSearchingDeep: Boolean,
     onQueryChange: (String) -> Unit,
-    onToggleDeepSearch: (Boolean) -> Unit,
+    onSelectScope: (SearchScopeMode) -> Unit,
+    onUpdateFilter: ((FileSearchFilter) -> FileSearchFilter) -> Unit,
+    onToggleContentCaseSensitive: () -> Unit,
+    onToggleContentRegex: () -> Unit,
     onClose: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
     val focusRequester = remember { FocusRequester() }
+    var showFilterPanel by remember { mutableStateOf(filter.isActive) }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
@@ -425,7 +475,11 @@ private fun SearchTopRow(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = if (isDeepSearch) "递归搜索当前及子目录..." else "即时过滤当前目录...",
+                        text = when (scopeMode) {
+                            SearchScopeMode.CURRENT_DIR -> "筛选当前目录文件名..."
+                            SearchScopeMode.SUBDIRS -> "递归搜索当前及子目录..."
+                            SearchScopeMode.CONTENT_GREP -> "输入全文关键词或正则（Grep）..."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textMuted
                     )
@@ -451,27 +505,169 @@ private fun SearchTopRow(
                     )
                 }
             } else {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
             }
         }
 
+        // Scope chips + Filter toggle or Grep options
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 52.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SearchModeChip(
-                label = "当前目录即时筛选",
-                selected = !isDeepSearch,
-                onClick = { onToggleDeepSearch(false) }
-            )
-            SearchModeChip(
-                label = "包含子目录搜索",
-                selected = isDeepSearch,
-                onClick = { onToggleDeepSearch(true) }
-            )
+            SearchScopeMode.entries.forEach { mode ->
+                SearchModeChip(
+                    label = mode.label,
+                    selected = scopeMode == mode,
+                    onClick = { onSelectScope(mode) }
+                )
+            }
+            if (scopeMode == SearchScopeMode.CONTENT_GREP) {
+                SearchModeChip(
+                    label = "区分大小写",
+                    selected = contentCaseSensitive,
+                    onClick = onToggleContentCaseSensitive
+                )
+                SearchModeChip(
+                    label = "正则",
+                    selected = contentRegex,
+                    onClick = onToggleContentRegex
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showFilterPanel || filter.isActive) palette.accentSoft else palette.surfaceSubtle)
+                        .clickable { showFilterPanel = !showFilterPanel }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FilterList,
+                        contentDescription = "高级条件筛选",
+                        tint = if (showFilterPanel || filter.isActive) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (filter.isActive) "条件 (${filter.activeCount})" else "条件筛选",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (filter.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (showFilterPanel || filter.isActive) palette.accent else palette.textSecondary
+                    )
+                }
+            }
+        }
+
+        // Collapsible Advanced Multi-Criteria Filter Panel
+        AnimatedVisibility(
+            visible = scopeMode != SearchScopeMode.CONTENT_GREP && showFilterPanel,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                // Category filter row
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("类型", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    CategoryFilterPreset.entries.forEach { cat ->
+                        SearchModeChip(
+                            label = cat.label,
+                            selected = filter.category == cat,
+                            onClick = { onUpdateFilter { it.copy(category = cat) } }
+                        )
+                    }
+                }
+                // Size + Time filter row
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("大小", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    SizeFilterPreset.entries.forEach { sz ->
+                        SearchModeChip(
+                            label = sz.label,
+                            selected = filter.sizePreset == sz,
+                            onClick = { onUpdateFilter { it.copy(sizePreset = sz) } }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("时间", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    TimeFilterPreset.entries.forEach { tm ->
+                        SearchModeChip(
+                            label = tm.label,
+                            selected = filter.timePreset == tm,
+                            onClick = { onUpdateFilter { it.copy(timePreset = tm) } }
+                        )
+                    }
+                }
+                // Tag color filter + Reset row
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("标签", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    SearchModeChip(
+                        label = "不限",
+                        selected = filter.tagColor == null,
+                        onClick = { onUpdateFilter { it.copy(tagColor = null) } }
+                    )
+                    FinderTagColor.entries.forEach { tag ->
+                        val active = filter.tagColor == tag
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) tag.color.copy(alpha = 0.18f) else palette.surfaceSubtle)
+                                .clickable { onUpdateFilter { it.copy(tagColor = if (active) null else tag) } }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(tag.color)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = tag.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) tag.color else palette.textSecondary,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                    if (filter.isActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.danger.copy(alpha = 0.12f))
+                                .clickable { onUpdateFilter { FileSearchFilter() } }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text("重置", style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                        }
+                    }
+                }
+            }
         }
 
         if (isSearchingDeep) {

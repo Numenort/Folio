@@ -10,7 +10,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.folio.files.FolioApplication
 import com.folio.files.data.AppThemeMode
+import com.folio.files.data.FinderTagColor
+import com.folio.files.engine.BatchRenamePlanItem
+import com.folio.files.engine.BatchRenamer
 import com.folio.files.engine.ChecksumResult
+import com.folio.files.engine.ContentSearchEngine
+import com.folio.files.engine.ContentSearchState
 import com.folio.files.engine.DuplicateScanResult
 import com.folio.files.engine.NaturalSortComparator
 import com.folio.files.engine.PathRouter
@@ -30,7 +35,9 @@ import com.folio.files.model.DonutSlice
 import com.folio.files.model.FavoriteItem
 import com.folio.files.model.FileCategory
 import com.folio.files.model.FileNode
+import com.folio.files.model.FileSearchFilter
 import com.folio.files.model.InstalledAppEntry
+import com.folio.files.model.SearchScopeMode
 import com.folio.files.model.ShizukuStatus
 import com.folio.files.model.SortConfig
 import com.folio.files.model.StorageAnalysisState
@@ -41,6 +48,8 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
 import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.SecondaryPaneState
+import com.folio.files.ui.components.SplitPaneSide
 import com.folio.files.ui.components.ZipBrowserUiState
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
@@ -133,6 +142,9 @@ data class FileBrowserUiState(
     val clipboard: ClipboardState? = null,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
+    val searchScopeMode: SearchScopeMode = SearchScopeMode.CURRENT_DIR,
+    val searchFilter: FileSearchFilter = FileSearchFilter(),
+    val contentSearchState: ContentSearchState = ContentSearchState(),
     val isDeepSearch: Boolean = false,
     val isSearchingDeep: Boolean = false,
     val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
@@ -157,7 +169,15 @@ data class FileBrowserUiState(
     val trashSummary: TrashSummary = TrashSummary(),
     val isLoadingTrash: Boolean = false,
     val showLanTransferOverlay: Boolean = false,
-    val lanServerState: LanServerState = LanServerState()
+    val lanServerState: LanServerState = LanServerState(),
+    val tagsByPath: Map<String, Set<FinderTagColor>> = emptyMap(),
+    val tagCounts: Map<FinderTagColor, Int> = emptyMap(),
+    val activeTagView: FinderTagColor? = null,
+    val taggedFiles: List<FileNode> = emptyList(),
+    val isLoadingTaggedFiles: Boolean = false,
+    val isSplitPaneMode: Boolean = false,
+    val activeSplitPane: SplitPaneSide = SplitPaneSide.TOP,
+    val secondaryPane: SecondaryPaneState = SecondaryPaneState()
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -175,6 +195,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private val shizukuController = app.shizukuController
     private val transferManager = app.transferManager
     private val lanController = app.lanTransferController
+    private val tagsStore = app.tagsStore
 
     private val _uiState = MutableStateFlow(FileBrowserUiState())
     val uiState: StateFlow<FileBrowserUiState> = _uiState.asStateFlow()
@@ -184,7 +205,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
     private var rawCurrentItems: List<FileNode> = emptyList()
     private var loadJob: Job? = null
+    private var secondaryLoadJob: Job? = null
     private var deepSearchJob: Job? = null
+    private var contentSearchJob: Job? = null
     private var inspectorJob: Job? = null
     private var analysisJob: Job? = null
     private var insightsJob: Job? = null
@@ -246,6 +269,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             lanController.state.collect { lanState ->
                 _uiState.update { it.copy(lanServerState = lanState) }
+            }
+        }
+
+        viewModelScope.launch {
+            tagsStore.tagsByPath.collect { map ->
+                val counts = tagsStore.countByColor()
+                _uiState.update { it.copy(tagsByPath = map, tagCounts = counts) }
+                _uiState.value.activeTagView?.let { activeTag ->
+                    loadTaggedFiles(activeTag)
+                }
             }
         }
 
@@ -354,13 +387,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRangePickMode = false,
                 isRecentsMode = false,
                 isTrashMode = false,
+                activeTagView = null,
                 isSearchActive = false,
                 searchQuery = "",
+                searchScopeMode = SearchScopeMode.CURRENT_DIR,
                 isDeepSearch = false,
                 isSearchingDeep = false
             )
         }
         deepSearchJob?.cancel()
+        contentSearchJob?.cancel()
         refreshCurrentDirectory(forceReload = false)
     }
 
@@ -409,6 +445,21 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (state.isSearchActive) {
             setSearchActive(false)
+            return true
+        }
+        if (state.activeTagView != null) {
+            closeTagView()
+            return true
+        }
+        if (state.isSplitPaneMode) {
+            if (state.activeSplitPane == SplitPaneSide.BOTTOM && state.secondaryPane.selectedPaths.isNotEmpty()) {
+                clearSecondarySelection()
+                return true
+            }
+            if (state.activeSplitPane == SplitPaneSide.BOTTOM && navigateSecondaryUp()) {
+                return true
+            }
+            setSplitPaneMode(false)
             return true
         }
         if (state.isTrashMode) {
@@ -654,6 +705,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isUsageChartMode = enabled,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
                 isTrashMode = if (enabled) false else it.isTrashMode,
+                isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
+                activeTagView = if (enabled) null else it.activeTagView,
                 analyticsSubTab = if (enabled) it.analyticsSubTab else AnalyticsSubTab.DONUT,
                 selectedPaths = emptySet(),
                 selectionAnchorPath = null,
@@ -742,6 +795,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRecentsMode = enabled,
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
                 isTrashMode = if (enabled) false else it.isTrashMode,
+                isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
+                activeTagView = if (enabled) null else it.activeTagView,
                 selectedPaths = emptySet(),
                 selectionAnchorPath = null,
                 isRangePickMode = false,
@@ -761,6 +816,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isTrashMode = enabled,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
+                activeTagView = if (enabled) null else it.activeTagView,
                 selectedPaths = emptySet(),
                 selectionAnchorPath = null,
                 isRangePickMode = false,
@@ -941,10 +998,311 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 isRecentsMode = false,
-                isUsageChartMode = false
+                isUsageChartMode = false,
+                isTrashMode = false,
+                activeTagView = null,
+                isSearchActive = false
             )
         }
         navigateTo(parent, recordHistory = true)
+    }
+
+    // --- Finder Color Tags ---
+
+    fun toggleTagForNodes(nodes: List<FileNode>, color: FinderTagColor) {
+        if (nodes.isEmpty()) return
+        val added = tagsStore.toggleTagForPaths(nodes.map { it.path }, color)
+        emitToast(if (added) "已添加「${color.label}」标签" else "已移除「${color.label}」标签")
+    }
+
+    fun clearTagsForNodes(nodes: List<FileNode>) {
+        if (nodes.isEmpty()) return
+        tagsStore.clearTagsForPaths(nodes.map { it.path })
+        emitToast("已清空所选项的彩色标签")
+    }
+
+    fun removeTagFromNode(node: FileNode, color: FinderTagColor) {
+        tagsStore.removeTag(node.path, color)
+        emitToast("已从「${color.label}」移除 ${node.name}")
+    }
+
+    fun openTagView(color: FinderTagColor) {
+        _uiState.update {
+            it.copy(
+                activeTagView = color,
+                isRecentsMode = false,
+                isUsageChartMode = false,
+                isTrashMode = false,
+                isSplitPaneMode = false,
+                isSearchActive = false,
+                selectedPaths = emptySet()
+            )
+        }
+        loadTaggedFiles(color)
+    }
+
+    fun closeTagView() {
+        _uiState.update { it.copy(activeTagView = null) }
+    }
+
+    private fun loadTaggedFiles(color: FinderTagColor) {
+        val paths = tagsStore.getPathsWithTag(color)
+        _uiState.update { it.copy(isLoadingTaggedFiles = true) }
+        viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                paths.mapNotNull { p ->
+                    val f = File(p)
+                    if (!f.exists()) return@mapNotNull null
+                    val isDir = f.isDirectory
+                    FileNode(
+                        path = p,
+                        name = f.name,
+                        parentPath = f.parent.orEmpty(),
+                        isDirectory = isDir,
+                        size = if (isDir) -1L else f.length().coerceAtLeast(0L),
+                        lastModified = f.lastModified(),
+                        extension = PathRouter.extensionOf(f.name, isDir),
+                        isHidden = f.name.startsWith("."),
+                        backend = StorageBackend.LOCAL_POSIX
+                    )
+                }.sortedWith(
+                    compareByDescending<FileNode> { it.isDirectory }
+                        .thenComparator { a, b -> NaturalSortComparator.compareNatural(a.name, b.name) }
+                )
+            }
+            _uiState.update { cur ->
+                if (cur.activeTagView == color) {
+                    cur.copy(taggedFiles = resolved, isLoadingTaggedFiles = false)
+                } else {
+                    cur.copy(isLoadingTaggedFiles = false)
+                }
+            }
+        }
+    }
+
+    // --- Batch Renamer ---
+
+    fun getExistingSiblingNames(): Set<String> {
+        return rawCurrentItems.map { it.name }.toSet()
+    }
+
+    fun executeBatchRename(plan: List<BatchRenamePlanItem>) {
+        if (plan.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val res = BatchRenamer.executePlan(engine, plan)
+            for ((oldPath, newPath) in res.renamedPairs) {
+                tagsStore.onPathMoved(oldPath, newPath)
+            }
+            val msg = if (res.failedCount == 0) {
+                "已批量重命名 ${res.renamedPairs.size} 项"
+            } else {
+                "批量重命名完成：${res.renamedPairs.size} 成功，${res.failedCount} 失败${res.errorMessage?.let { " ($it)" }.orEmpty()}"
+            }
+            emitToast(msg)
+            refreshCurrentDirectory(forceReload = true)
+            if (_uiState.value.isSplitPaneMode) {
+                refreshSecondaryPane(forceReload = true)
+            }
+        }
+    }
+
+    // --- Portrait Dual-Pane Split View ---
+
+    fun setSplitPaneMode(enabled: Boolean) {
+        if (_uiState.value.isSplitPaneMode == enabled) return
+        val primaryRoot = _uiState.value.volumes.firstOrNull { it.isPrimary }?.rootPath
+            ?: storageRepo.getPrimaryRootPath()
+        val initialBottomPath = if (enabled) {
+            val curSec = _uiState.value.secondaryPane.currentPath
+            if (curSec.isNotBlank() && File(curSec).exists()) curSec else primaryRoot
+        } else {
+            _uiState.value.secondaryPane.currentPath
+        }
+        _uiState.update {
+            it.copy(
+                isSplitPaneMode = enabled,
+                isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                isRecentsMode = if (enabled) false else it.isRecentsMode,
+                isTrashMode = if (enabled) false else it.isTrashMode,
+                activeTagView = if (enabled) null else it.activeTagView,
+                isSearchActive = if (enabled) false else it.isSearchActive,
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
+                activeSplitPane = SplitPaneSide.TOP,
+                secondaryPane = it.secondaryPane.copy(
+                    currentPath = initialBottomPath,
+                    breadcrumbs = PathRouter.buildBreadcrumbs(initialBottomPath, it.volumes),
+                    selectedPaths = emptySet()
+                )
+            )
+        }
+        if (enabled) {
+            refreshSecondaryPane(forceReload = false)
+        }
+    }
+
+    fun toggleSplitPaneMode() = setSplitPaneMode(!_uiState.value.isSplitPaneMode)
+
+    fun openInBottomSplit(dirPath: String) {
+        val norm = PathRouter.normalize(dirPath)
+        _uiState.update {
+            it.copy(
+                isSplitPaneMode = true,
+                isUsageChartMode = false,
+                isRecentsMode = false,
+                isTrashMode = false,
+                activeTagView = null,
+                isSearchActive = false,
+                activeSplitPane = SplitPaneSide.BOTTOM,
+                secondaryPane = it.secondaryPane.copy(
+                    currentPath = norm,
+                    breadcrumbs = PathRouter.buildBreadcrumbs(norm, it.volumes),
+                    selectedPaths = emptySet()
+                )
+            )
+        }
+        refreshSecondaryPane(forceReload = false)
+    }
+
+    fun setActiveSplitPane(side: SplitPaneSide) {
+        _uiState.update { it.copy(activeSplitPane = side) }
+    }
+
+    fun navigateSecondaryPane(rawPath: String) {
+        val st = _uiState.value
+        val volumes = st.volumes.ifEmpty { storageRepo.getStorageVolumes() }
+        val target = PathRouter.normalize(rawPath)
+        if (!PathRouter.isWithinAllowedScope(target, volumes.map { it.rootPath })) {
+            emitToast("已限制在存储目录与 Android/data 范围内")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSplitPane = SplitPaneSide.BOTTOM,
+                secondaryPane = it.secondaryPane.copy(
+                    currentPath = target,
+                    breadcrumbs = PathRouter.buildBreadcrumbs(target, volumes),
+                    selectedPaths = emptySet()
+                )
+            )
+        }
+        refreshSecondaryPane(forceReload = false)
+    }
+
+    fun navigateSecondaryUp(): Boolean {
+        val st = _uiState.value
+        val parent = PathRouter.parentOf(st.secondaryPane.currentPath, st.volumes.map { it.rootPath })
+        return if (parent != null) {
+            navigateSecondaryPane(parent)
+            true
+        } else false
+    }
+
+    fun onSecondaryItemClick(node: FileNode) {
+        val sec = _uiState.value.secondaryPane
+        if (sec.selectedPaths.isNotEmpty()) {
+            toggleSecondarySelect(node.path)
+            return
+        }
+        if (node.isDirectory) {
+            navigateSecondaryPane(node.path)
+        } else {
+            onFileClicked(node, contextList = sec.items)
+        }
+    }
+
+    fun toggleSecondarySelect(path: String) {
+        _uiState.update { st ->
+            val next = st.secondaryPane.selectedPaths.toMutableSet()
+            if (!next.add(path)) next.remove(path)
+            st.copy(
+                activeSplitPane = SplitPaneSide.BOTTOM,
+                selectedPaths = emptySet(),
+                secondaryPane = st.secondaryPane.copy(selectedPaths = next)
+            )
+        }
+    }
+
+    fun clearSecondarySelection() {
+        _uiState.update { it.copy(secondaryPane = it.secondaryPane.copy(selectedPaths = emptySet())) }
+    }
+
+    fun swapSplitPanes() {
+        val st = _uiState.value
+        val topPath = st.currentPath
+        val bottomPath = st.secondaryPane.currentPath
+        navigateTo(bottomPath, recordHistory = false)
+        navigateSecondaryPane(topPath)
+    }
+
+    fun syncSecondaryToPrimary() {
+        navigateSecondaryPane(_uiState.value.currentPath)
+        emitToast("已将下栏同步到当前目录")
+    }
+
+    fun transferAcrossSplitPanes(fromSide: SplitPaneSide, opType: TransferOpType) {
+        val st = _uiState.value
+        val (sourceNodes, destDir) = if (fromSide == SplitPaneSide.TOP) {
+            getSelectedNodes() to st.secondaryPane.currentPath
+        } else {
+            val sel = st.secondaryPane.selectedPaths
+            st.secondaryPane.items.filter { it.path in sel } to st.currentPath
+        }
+        if (sourceNodes.isEmpty()) return
+        if (PathRouter.normalize(sourceNodes.first().parentPath) == PathRouter.normalize(destDir)) {
+            emitToast("上下两栏当前为同一目录")
+            return
+        }
+
+        clearSelection()
+        clearSecondarySelection()
+        transferManager.executeTransfer(
+            type = opType,
+            items = sourceNodes,
+            destinationDir = destDir
+        ) { succeeded, failed, err ->
+            viewModelScope.launch {
+                val verb = if (opType == TransferOpType.COPY) "复制" else "移动"
+                val msg = if (failed == 0) {
+                    "已跨栏${verb} $succeeded 项"
+                } else {
+                    "跨栏${verb}：$succeeded 成功，$failed 失败${err?.let { " ($it)" }.orEmpty()}"
+                }
+                emitToast(msg)
+                storageAnalyzer.invalidate(destDir)
+                sourceNodes.forEach { storageAnalyzer.invalidate(it.parentPath) }
+                refreshCurrentDirectory(forceReload = true)
+                refreshSecondaryPane(forceReload = true)
+            }
+        }
+    }
+
+    fun refreshSecondaryPane(forceReload: Boolean = false) {
+        secondaryLoadJob?.cancel()
+        val st = _uiState.value
+        val targetPath = st.secondaryPane.currentPath
+        val sortCfg = st.sortConfig
+        if (forceReload) engine.invalidateCache(targetPath)
+
+        secondaryLoadJob = viewModelScope.launch {
+            _uiState.update { it.copy(secondaryPane = it.secondaryPane.copy(isLoading = true)) }
+            val listing = engine.listDirectory(targetPath, sortCfg.showHidden)
+            val sorted = withContext(Dispatchers.Default) {
+                preformatDisplayMeta(NaturalSortComparator.sortNodes(listing.items, sortCfg))
+            }
+            _uiState.update { cur ->
+                if (cur.secondaryPane.currentPath != targetPath) cur
+                else cur.copy(
+                    secondaryPane = cur.secondaryPane.copy(
+                        items = sorted,
+                        isLoading = false,
+                        accessState = listing.accessState
+                    )
+                )
+            }
+        }
     }
 
     fun analyzeCurrentDirectory(forceRefresh: Boolean = false) {
@@ -1016,15 +1374,19 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setSearchActive(active: Boolean) {
         deepSearchJob?.cancel()
+        contentSearchJob?.cancel()
         if (!active) {
             viewModelScope.launch {
                 val sorted = withContext(Dispatchers.Default) {
-                    NaturalSortComparator.sortNodes(rawCurrentItems, _uiState.value.sortConfig)
+                    preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, _uiState.value.sortConfig))
                 }
                 _uiState.update {
                     it.copy(
                         isSearchActive = false,
                         searchQuery = "",
+                        searchScopeMode = SearchScopeMode.CURRENT_DIR,
+                        searchFilter = FileSearchFilter(),
+                        contentSearchState = ContentSearchState(),
                         isDeepSearch = false,
                         isSearchingDeep = false,
                         items = sorted,
@@ -1033,40 +1395,92 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         } else {
-            _uiState.update { it.copy(isSearchActive = true, selectedPaths = emptySet()) }
+            _uiState.update {
+                it.copy(
+                    isSearchActive = true,
+                    isSplitPaneMode = false,
+                    isRecentsMode = false,
+                    isTrashMode = false,
+                    activeTagView = null,
+                    isUsageChartMode = false,
+                    selectedPaths = emptySet(),
+                    selectionAnchorPath = null,
+                    isRangePickMode = false
+                )
+            }
         }
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
-        if (_uiState.value.isDeepSearch) {
-            triggerDeepSearch(query)
-        } else {
-            viewModelScope.launch {
-                val sorted = withContext(Dispatchers.Default) {
-                    val base = NaturalSortComparator.sortNodes(rawCurrentItems, _uiState.value.sortConfig)
-                    applyLocalFilter(base, query, true)
-                }
-                _uiState.update { it.copy(items = sorted) }
-            }
+        when (_uiState.value.searchScopeMode) {
+            SearchScopeMode.CURRENT_DIR -> reapplyLocalSearchAndFilter()
+            SearchScopeMode.SUBDIRS -> triggerDeepSearch(query)
+            SearchScopeMode.CONTENT_GREP -> triggerContentSearch(query)
         }
     }
 
-    fun setDeepSearch(enabled: Boolean) {
-        _uiState.update { it.copy(isDeepSearch = enabled) }
-        if (enabled) {
-            triggerDeepSearch(_uiState.value.searchQuery)
-        } else {
-            deepSearchJob?.cancel()
-            _uiState.update { it.copy(isSearchingDeep = false) }
-            updateSearchQuery(_uiState.value.searchQuery)
+    fun selectSearchScope(mode: SearchScopeMode) {
+        deepSearchJob?.cancel()
+        contentSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                searchScopeMode = mode,
+                isDeepSearch = mode == SearchScopeMode.SUBDIRS,
+                isSearchingDeep = false
+            )
+        }
+        val q = _uiState.value.searchQuery
+        when (mode) {
+            SearchScopeMode.CURRENT_DIR -> reapplyLocalSearchAndFilter()
+            SearchScopeMode.SUBDIRS -> triggerDeepSearch(q)
+            SearchScopeMode.CONTENT_GREP -> triggerContentSearch(q)
+        }
+    }
+
+    fun updateSearchFilter(transform: (FileSearchFilter) -> FileSearchFilter) {
+        _uiState.update { it.copy(searchFilter = transform(it.searchFilter)) }
+        when (_uiState.value.searchScopeMode) {
+            SearchScopeMode.CURRENT_DIR -> reapplyLocalSearchAndFilter()
+            SearchScopeMode.SUBDIRS -> triggerDeepSearch(_uiState.value.searchQuery)
+            SearchScopeMode.CONTENT_GREP -> Unit
+        }
+    }
+
+    fun toggleContentCaseSensitive() {
+        _uiState.update {
+            it.copy(contentSearchState = it.contentSearchState.copy(caseSensitive = !it.contentSearchState.caseSensitive))
+        }
+        if (_uiState.value.searchScopeMode == SearchScopeMode.CONTENT_GREP) {
+            triggerContentSearch(_uiState.value.searchQuery)
+        }
+    }
+
+    fun toggleContentRegex() {
+        _uiState.update {
+            it.copy(contentSearchState = it.contentSearchState.copy(useRegex = !it.contentSearchState.useRegex))
+        }
+        if (_uiState.value.searchScopeMode == SearchScopeMode.CONTENT_GREP) {
+            triggerContentSearch(_uiState.value.searchQuery)
+        }
+    }
+
+    private fun reapplyLocalSearchAndFilter() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val filtered = withContext(Dispatchers.Default) {
+                val base = preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, state.sortConfig))
+                applyLocalFilter(base, state.searchQuery, true, state.searchFilter, state.tagsByPath)
+            }
+            _uiState.update { it.copy(items = filtered) }
         }
     }
 
     private fun triggerDeepSearch(query: String) {
         deepSearchJob?.cancel()
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
+        val filter = _uiState.value.searchFilter
+        if (trimmed.isEmpty() && !filter.isActive) {
             _uiState.update { it.copy(isSearchingDeep = false, items = emptyList()) }
             return
         }
@@ -1075,11 +1489,51 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isSearchingDeep = true) }
             val currentPath = _uiState.value.currentPath
             val cfg = _uiState.value.sortConfig
-            val hits = engine.search(currentPath, trimmed, cfg.showHidden, maxResults = 300)
+            val hits = engine.search(currentPath, trimmed, cfg.showHidden, maxResults = 500)
+            val tagsMap = _uiState.value.tagsByPath
+            val activeFilter = _uiState.value.searchFilter
             val sorted = withContext(Dispatchers.Default) {
-                preformatDisplayMeta(NaturalSortComparator.sortNodes(hits, cfg))
+                val matched = if (activeFilter.isActive) {
+                    val now = System.currentTimeMillis()
+                    hits.filter { n -> activeFilter.matches(n, tagsMap[PathRouter.normalize(n.path)].orEmpty(), now) }
+                } else hits
+                preformatDisplayMeta(NaturalSortComparator.sortNodes(matched, cfg))
             }
             _uiState.update { it.copy(items = sorted, isSearchingDeep = false) }
+        }
+    }
+
+    private fun triggerContentSearch(query: String) {
+        contentSearchJob?.cancel()
+        val trimmed = query.trim()
+        val curGrep = _uiState.value.contentSearchState
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isSearchingDeep = false,
+                    contentSearchState = curGrep.copy(query = "", isSearching = false, scannedFiles = 0, results = emptyList(), error = null)
+                )
+            }
+            return
+        }
+        contentSearchJob = viewModelScope.launch {
+            delay(260L)
+            val rootPath = _uiState.value.currentPath
+            val showHidden = _uiState.value.sortConfig.showHidden
+            ContentSearchEngine.searchContent(
+                rootPath = rootPath,
+                query = trimmed,
+                showHidden = showHidden,
+                caseSensitive = curGrep.caseSensitive,
+                useRegex = curGrep.useRegex
+            ).collect { progress ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingDeep = progress.isSearching,
+                        contentSearchState = progress
+                    )
+                }
+            }
         }
     }
 
@@ -1275,7 +1729,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     "删除完成：$succeeded 成功，$failed 失败${err?.let { " ($it)" }.orEmpty()}"
                 }
                 emitToast(msg)
-                nodes.forEach { storageAnalyzer.invalidate(it.parentPath) }
+                nodes.forEach {
+                    storageAnalyzer.invalidate(it.parentPath)
+                    tagsStore.onPathDeleted(it.path)
+                }
                 refreshCurrentDirectory(forceReload = true)
                 val cur = _uiState.value
                 if (cur.isRecentsMode) loadRecentFiles()
@@ -1340,6 +1797,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val res = engine.rename(node.path, clean)
             if (res.isSuccess) {
+                tagsStore.onPathMoved(node.path, PathRouter.resolveChild(node.parentPath, clean))
                 _uiState.update { it.copy(selectedPaths = emptySet()) }
                 emitToast("已重命名为 $clean")
                 refreshCurrentDirectory(forceReload = true)
@@ -2138,12 +2596,26 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun applyLocalFilter(items: List<FileNode>, query: String, active: Boolean): List<FileNode> {
-        if (!active || query.isBlank()) return items
+    private fun applyLocalFilter(
+        items: List<FileNode>,
+        query: String,
+        active: Boolean,
+        filter: FileSearchFilter = _uiState.value.searchFilter,
+        tagsMap: Map<String, Set<FinderTagColor>> = _uiState.value.tagsByPath
+    ): List<FileNode> {
+        if (!active) return items
         val needle = query.trim().lowercase()
+        val hasQuery = needle.isNotEmpty()
+        val hasFilter = filter.isActive
+        if (!hasQuery && !hasFilter) return items
+        val nowMs = System.currentTimeMillis()
         return items.filter { node ->
-            node.name.lowercase().contains(needle) ||
+            val nameOk = !hasQuery ||
+                node.name.lowercase().contains(needle) ||
                 (node.appLabel?.lowercase()?.contains(needle) == true)
+            val filterOk = !hasFilter ||
+                filter.matches(node, tagsMap[PathRouter.normalize(node.path)].orEmpty(), nowMs)
+            nameOk && filterOk
         }
     }
 
