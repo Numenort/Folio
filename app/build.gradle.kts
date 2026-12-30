@@ -12,8 +12,8 @@ android {
         applicationId = "com.folio.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -70,7 +70,13 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/LICENSE*"
+            excludes += "/META-INF/NOTICE*"
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -94,6 +100,13 @@ dependencies {
     // Async image & video thumbnail pipeline
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // Pure-JVM lightweight archive formats: 7z (LZMA/LZMA2), TAR/GZIP/BZ2/XZ, and RAR
+    implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation("org.tukaani:xz:1.9")
+    implementation("com.github.junrar:junrar:7.5.5")
+    implementation("org.slf4j:slf4j-nop:2.0.13")
 
     // Shizuku for high-speed /Android/data and /Android/obb access
     implementation("dev.rikka.shizuku:api:13.1.5")

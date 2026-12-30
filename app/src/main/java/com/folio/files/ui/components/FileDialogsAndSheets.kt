@@ -27,8 +27,10 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folio.files.engine.UniversalArchiveEngine
 import com.folio.files.model.FileNode
 import com.folio.files.model.InstalledAppEntry
 import com.folio.files.model.SortConfig
@@ -245,6 +248,8 @@ fun ItemContextMenuSheet(
     onBrowseZip: () -> Unit,
     onExtractZip: () -> Unit,
     onCompressZip: () -> Unit,
+    onInspectExif: () -> Unit = {},
+    onMoveToVault: () -> Unit = {},
     onEditTags: () -> Unit = {},
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -307,13 +312,21 @@ fun ItemContextMenuSheet(
                     onDismiss(); onTogglePin()
                 }
             } else {
-                if (node.extension == "zip") {
+                if (UniversalArchiveEngine.isSupportedArchive(node.name)) {
                     ContextMenuRow(Icons.Rounded.FolderZip, "免解压浏览内容", palette.accent) {
                         onDismiss(); onBrowseZip()
                     }
                     ContextMenuRow(Icons.Rounded.Unarchive, "解压到同名文件夹", palette.textPrimary) {
                         onDismiss(); onExtractZip()
                     }
+                }
+                if (node.isImage) {
+                    ContextMenuRow(Icons.Rounded.GppMaybe, "照片 EXIF / 抹除定位隐私", palette.textPrimary) {
+                        onDismiss(); onInspectExif()
+                    }
+                }
+                ContextMenuRow(Icons.Rounded.Lock, "移入隐私保险箱（AES-256）", palette.textPrimary) {
+                    onDismiss(); onMoveToVault()
                 }
                 ContextMenuRow(Icons.AutoMirrored.Rounded.OpenInNew, "用其他应用打开", palette.textPrimary) {
                     onDismiss(); onOpenExternally()

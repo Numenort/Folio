@@ -89,6 +89,7 @@ fun TopBrowserBar(
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
     isTrashMode: Boolean = false,
+    isVaultMode: Boolean = false,
     isSplitPaneMode: Boolean = false,
     activeTagTitle: String? = null,
     isLanServerRunning: Boolean = false,
@@ -152,7 +153,7 @@ fun TopBrowserBar(
                 }
 
                 // Active folder title + count
-                val isSpecialView = isRecentsMode || isTrashMode || activeTagTitle != null
+                val isSpecialView = isRecentsMode || isTrashMode || isVaultMode || activeTagTitle != null
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -165,6 +166,7 @@ fun TopBrowserBar(
                 ) {
                     Text(
                         text = when {
+                            isVaultMode -> "隐私保险箱"
                             isTrashMode -> "本地回收站"
                             isRecentsMode -> "最近文件"
                             activeTagTitle != null -> "标签 · $activeTagTitle"
@@ -178,6 +180,7 @@ fun TopBrowserBar(
                     )
                     Text(
                         text = when {
+                            isVaultMode -> "AES-256-GCM 硬件加密 · 防截屏"
                             isTrashMode -> "保留 30 天 · $itemCount 项"
                             isRecentsMode -> "按修改时间排序 · $itemCount 项"
                             activeTagTitle != null -> "跨目录聚合 · $itemCount 项"
@@ -264,7 +267,7 @@ fun TopBrowserBar(
             }
 
             // Desktop-style horizontal Breadcrumb Bar
-            if (!isRecentsMode && !isTrashMode && activeTagTitle == null && !isSplitPaneMode) {
+            if (!isRecentsMode && !isTrashMode && !isVaultMode && activeTagTitle == null && !isSplitPaneMode) {
                 BreadcrumbStrip(
                     breadcrumbs = breadcrumbs,
                     onSegmentClick = onBreadcrumbClick,

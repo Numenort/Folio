@@ -44,7 +44,8 @@ data class ZipArchiveIndex(
     val charsetName: String,
     val allEntries: List<ZipVirtualItem>,
     val totalUncompressedBytes: Long,
-    val totalFileCount: Int
+    val totalFileCount: Int,
+    val formatLabel: String = "ZIP"
 )
 
 /**
@@ -500,7 +501,7 @@ object ZipArchiveEngine {
         }
     }
 
-    private fun decodeTextAutoUtf8OrGbk(bytes: ByteArray): String {
+    internal fun decodeTextAutoUtf8OrGbk(bytes: ByteArray): String {
         val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)

@@ -23,6 +23,7 @@ import com.folio.files.engine.StorageInsightsEngine
 import com.folio.files.engine.TrashManager
 import com.folio.files.engine.TrashSummary
 import com.folio.files.engine.TrashedItem
+import com.folio.files.engine.UniversalArchiveEngine
 import com.folio.files.engine.ZipArchiveEngine
 import com.folio.files.engine.ZipVirtualItem
 import com.folio.files.lan.LanServerState
@@ -48,12 +49,16 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
 import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.PhotoExifSheetState
 import com.folio.files.ui.components.SecondaryPaneState
 import com.folio.files.ui.components.SplitPaneSide
 import com.folio.files.ui.components.ZipBrowserUiState
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
+import com.folio.files.util.PhotoExifHelper
 import com.folio.files.util.RangeSelectionHelper
+import com.folio.files.vault.VaultEntry
+import com.folio.files.vault.VaultUiState
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,7 +88,8 @@ sealed interface PreviewModalState {
     data class InMemoryImage(
         val title: String,
         val bytes: ByteArray,
-        val sizeBytes: Long
+        val sizeBytes: Long,
+        val sourceLabel: String = "压缩包内存预览"
     ) : PreviewModalState
     data class Pdf(
         val node: FileNode?,
@@ -177,7 +183,10 @@ data class FileBrowserUiState(
     val isLoadingTaggedFiles: Boolean = false,
     val isSplitPaneMode: Boolean = false,
     val activeSplitPane: SplitPaneSide = SplitPaneSide.TOP,
-    val secondaryPane: SecondaryPaneState = SecondaryPaneState()
+    val secondaryPane: SecondaryPaneState = SecondaryPaneState(),
+    val isVaultMode: Boolean = false,
+    val vaultState: VaultUiState = VaultUiState(),
+    val photoExifState: PhotoExifSheetState? = null
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -196,6 +205,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private val transferManager = app.transferManager
     private val lanController = app.lanTransferController
     private val tagsStore = app.tagsStore
+    private val vaultManager = app.vaultManager
+
+    private var pendingVaultImportNodes: List<FileNode> = emptyList()
 
     private val _uiState = MutableStateFlow(FileBrowserUiState())
     val uiState: StateFlow<FileBrowserUiState> = _uiState.asStateFlow()
@@ -279,6 +291,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.value.activeTagView?.let { activeTag ->
                     loadTaggedFiles(activeTag)
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            vaultManager.state.collect { vState ->
+                _uiState.update { it.copy(vaultState = vState) }
             }
         }
 
@@ -387,6 +405,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRangePickMode = false,
                 isRecentsMode = false,
                 isTrashMode = false,
+                isVaultMode = false,
                 activeTagView = null,
                 isSearchActive = false,
                 searchQuery = "",
@@ -464,6 +483,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (state.isTrashMode) {
             setTrashMode(false)
+            return true
+        }
+        if (state.isVaultMode) {
+            setVaultMode(false)
             return true
         }
         if (state.isRecentsMode) {
@@ -705,6 +728,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isUsageChartMode = enabled,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
                 isTrashMode = if (enabled) false else it.isTrashMode,
+                isVaultMode = if (enabled) false else it.isVaultMode,
                 isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
                 activeTagView = if (enabled) null else it.activeTagView,
                 analyticsSubTab = if (enabled) it.analyticsSubTab else AnalyticsSubTab.DONUT,
@@ -736,6 +760,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isUsageChartMode = true,
                 isRecentsMode = false,
                 isTrashMode = false,
+                isVaultMode = false,
+                isSplitPaneMode = false,
+                activeTagView = null,
                 analyticsSubTab = tab,
                 selectedPaths = emptySet(),
                 selectionAnchorPath = null,
@@ -795,6 +822,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRecentsMode = enabled,
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
                 isTrashMode = if (enabled) false else it.isTrashMode,
+                isVaultMode = if (enabled) false else it.isVaultMode,
                 isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
                 activeTagView = if (enabled) null else it.activeTagView,
                 selectedPaths = emptySet(),
@@ -816,6 +844,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isTrashMode = enabled,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                isVaultMode = if (enabled) false else it.isVaultMode,
                 isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
                 activeTagView = if (enabled) null else it.activeTagView,
                 selectedPaths = emptySet(),
@@ -1033,6 +1062,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRecentsMode = false,
                 isUsageChartMode = false,
                 isTrashMode = false,
+                isVaultMode = false,
                 isSplitPaneMode = false,
                 isSearchActive = false,
                 selectedPaths = emptySet()
@@ -1125,6 +1155,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isUsageChartMode = if (enabled) false else it.isUsageChartMode,
                 isRecentsMode = if (enabled) false else it.isRecentsMode,
                 isTrashMode = if (enabled) false else it.isTrashMode,
+                isVaultMode = if (enabled) false else it.isVaultMode,
                 activeTagView = if (enabled) null else it.activeTagView,
                 isSearchActive = if (enabled) false else it.isSearchActive,
                 selectedPaths = emptySet(),
@@ -1153,6 +1184,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isUsageChartMode = false,
                 isRecentsMode = false,
                 isTrashMode = false,
+                isVaultMode = false,
                 activeTagView = null,
                 isSearchActive = false,
                 activeSplitPane = SplitPaneSide.BOTTOM,
@@ -1401,6 +1433,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     isSplitPaneMode = false,
                     isRecentsMode = false,
                     isTrashMode = false,
+                    isVaultMode = false,
                     activeTagView = null,
                     isUsageChartMode = false,
                     selectedPaths = emptySet(),
@@ -1904,7 +1937,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         when {
             node.isImage -> openImageGallery(node, contextList ?: _uiState.value.items)
             node.category == FileCategory.PDF -> openPdfPreview(node)
-            node.extension == "zip" -> openZipBrowser(node)
+            UniversalArchiveEngine.isSupportedArchive(node.name) -> openZipBrowser(node)
             node.isTextPreviewable -> openTextPreview(node)
             else -> openExternally(node)
         }
@@ -2157,10 +2190,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 return@launch
             }
-            val indexed = ZipArchiveEngine.indexArchive(zipFile)
+            val indexed = UniversalArchiveEngine.indexArchive(zipFile)
             indexed.fold(
                 onSuccess = { index ->
-                    val rootItems = ZipArchiveEngine.listVirtualDirectory(index, "")
+                    val rootItems = UniversalArchiveEngine.listVirtualDirectory(index, "")
                     _uiState.update { s ->
                         s.copy(
                             zipBrowserState = ZipBrowserUiState(
@@ -2186,7 +2219,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     fun navigateZipSubPath(subPath: String) {
         val zipState = _uiState.value.zipBrowserState ?: return
         val index = zipState.index ?: return
-        val visible = ZipArchiveEngine.listVirtualDirectory(index, subPath)
+        val visible = UniversalArchiveEngine.listVirtualDirectory(index, subPath)
         _uiState.update {
             it.copy(
                 zipBrowserState = zipState.copy(
@@ -2222,7 +2255,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         when {
             item.isImage -> {
                 viewModelScope.launch {
-                    val res = ZipArchiveEngine.readEntryBytesInMemory(zipFile, charset, item.entryPath, maxBytes = 12 * 1024 * 1024)
+                    val res = UniversalArchiveEngine.readEntryBytesInMemory(zipFile, charset, item.entryPath, maxBytes = 12 * 1024 * 1024)
                     res.fold(
                         onSuccess = { bytes ->
                             _uiState.update {
@@ -2230,7 +2263,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                                     previewState = PreviewModalState.InMemoryImage(
                                         title = item.name,
                                         bytes = bytes,
-                                        sizeBytes = item.uncompressedSize.coerceAtLeast(bytes.size.toLong())
+                                        sizeBytes = item.uncompressedSize.coerceAtLeast(bytes.size.toLong()),
+                                        sourceLabel = "${zipState.index?.formatLabel ?: "压缩包"} 内存预览"
                                     )
                                 )
                             }
@@ -2255,7 +2289,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 viewModelScope.launch {
-                    val res = ZipArchiveEngine.readEntryTextInMemory(zipFile, charset, item.entryPath)
+                    val res = UniversalArchiveEngine.readEntryTextInMemory(zipFile, charset, item.entryPath)
                     res.fold(
                         onSuccess = { chunk ->
                             _uiState.update {
@@ -2307,7 +2341,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 viewModelScope.launch {
-                    val res = ZipArchiveEngine.extractSingleEntryEphemeral(zipFile, charset, item.entryPath, zipEphemeralDir)
+                    val res = UniversalArchiveEngine.extractSingleEntryEphemeral(zipFile, charset, item.entryPath, zipEphemeralDir)
                     _uiState.update {
                         it.copy(
                             previewState = PreviewModalState.Pdf(
@@ -2333,13 +2367,13 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val charset = zipState.index?.charsetName
         val prefixes = if (onlySelected) zipState.selectedEntryPaths.takeIf { it.isNotEmpty() } else null
         val parentDir = zipState.sourceNode.parentPath.ifBlank { _uiState.value.currentPath }
-        val baseFolderName = zipState.sourceNode.name.removeSuffix(".zip").ifBlank { "unzipped" }
+        val baseFolderName = UniversalArchiveEngine.stripArchiveExtension(zipState.sourceNode.name)
         extractZipToFolder(File(zipPath), parentDir, baseFolderName, charset, prefixes)
     }
 
     fun extractZipNodeDirect(node: FileNode) {
         val rawParent = node.parentPath.ifBlank { _uiState.value.currentPath }
-        val baseFolderName = node.name.removeSuffix(".zip").ifBlank { "unzipped" }
+        val baseFolderName = UniversalArchiveEngine.stripArchiveExtension(node.name)
         viewModelScope.launch {
             var ephemeralStaged: File? = null
             val zipFile = runCatching {
@@ -2394,8 +2428,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 val uniqueFolder = PathRouter.generateNonConflictingName(existing, folderName, isDirectory = true)
                 val destDir = File(PathRouter.resolveChild(resolvedParent, uniqueFolder))
                 var lastUiMs = 0L
-                val res = ZipArchiveEngine.extractArchive(
-                    zipFile = zipFile,
+                val res = UniversalArchiveEngine.extractArchive(
+                    file = zipFile,
                     destDir = destDir,
                     charsetName = charsetName,
                     onlyEntryPrefixes = onlyPrefixes
@@ -2496,8 +2530,397 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // --- Local AES-256 Privacy Vault ---
+
+    fun setVaultMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isVaultMode = enabled,
+                isRecentsMode = if (enabled) false else it.isRecentsMode,
+                isUsageChartMode = if (enabled) false else it.isUsageChartMode,
+                isTrashMode = if (enabled) false else it.isTrashMode,
+                isSplitPaneMode = if (enabled) false else it.isSplitPaneMode,
+                activeTagView = if (enabled) null else it.activeTagView,
+                isSearchActive = if (enabled) false else it.isSearchActive,
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false
+            )
+        }
+    }
+
+    fun setupVault(pin: String, enableBiometric: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = true, error = null)) }
+            val res = vaultManager.setupNewVault(pin, enableBiometric)
+            res.fold(
+                onSuccess = {
+                    emitToast("隐私保险箱已创建并解锁")
+                    flushPendingVaultImports()
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = false, error = err.message)) }
+                }
+            )
+        }
+    }
+
+    fun unlockVaultWithPin(pin: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = true, error = null)) }
+            val res = vaultManager.unlockWithPin(pin)
+            res.fold(
+                onSuccess = { flushPendingVaultImports() },
+                onFailure = { err ->
+                    _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = false, error = err.message ?: "密码错误")) }
+                }
+            )
+        }
+    }
+
+    fun unlockVaultWithBiometric() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = true, error = null)) }
+            val res = vaultManager.unlockWithBiometric()
+            res.fold(
+                onSuccess = { flushPendingVaultImports() },
+                onFailure = { err ->
+                    _uiState.update { it.copy(vaultState = it.vaultState.copy(isBusy = false, error = err.message ?: "生物识别解密失败")) }
+                }
+            )
+        }
+    }
+
+    fun lockVault() {
+        pendingVaultImportNodes = emptyList()
+        if (_uiState.value.isVaultMode && _uiState.value.previewState !is PreviewModalState.None) {
+            closePreview()
+        }
+        vaultManager.lock()
+    }
+
+    fun setVaultBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val res = vaultManager.setBiometricEnabled(enabled)
+            if (res.isSuccess) {
+                emitToast(if (enabled) "已开启指纹/面容解锁" else "已关闭生物识别解锁")
+            } else {
+                emitToast("设置失败：${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun changeVaultPin(oldPin: String, newPin: String) {
+        viewModelScope.launch {
+            val res = vaultManager.changePin(oldPin, newPin)
+            if (res.isSuccess) {
+                emitToast("保险箱密码已更新")
+            } else {
+                emitToast("修改失败：${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun moveNodesToVault(nodes: List<FileNode>) {
+        val filesOnly = nodes.filterNot { it.isDirectory }
+        if (filesOnly.isEmpty()) {
+            emitToast("保险箱当前支持加密文件（不支持直接加密整个文件夹）")
+            return
+        }
+        if (!vaultManager.isUnlocked()) {
+            pendingVaultImportNodes = filesOnly
+            setVaultMode(true)
+            emitToast("请先解锁或创建隐私保险箱，解锁后将自动加密移入 ${filesOnly.size} 个文件")
+            return
+        }
+        executeVaultImport(filesOnly)
+    }
+
+    private fun flushPendingVaultImports() {
+        val pending = pendingVaultImportNodes
+        if (pending.isNotEmpty()) {
+            pendingVaultImportNodes = emptyList()
+            executeVaultImport(pending)
+        }
+    }
+
+    private fun executeVaultImport(files: List<FileNode>) {
+        clearSelection()
+        viewModelScope.launch {
+            emitToast("正在使用 AES-256 加密 ${files.size} 个文件...")
+            val res = vaultManager.importFiles(engine, files, deleteOriginals = true)
+            res.fold(
+                onSuccess = { count ->
+                    files.forEach {
+                        engine.invalidateCache(it.parentPath)
+                        storageAnalyzer.invalidate(it.parentPath)
+                        tagsStore.onPathDeleted(it.path)
+                    }
+                    emitToast("已加密移入保险箱（$count 个文件，原文件已安全移除）")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err ->
+                    emitToast("移入保险箱失败：${err.message}")
+                }
+            )
+        }
+    }
+
+    fun openVaultEntry(entry: VaultEntry) {
+        when {
+            entry.isImage -> {
+                viewModelScope.launch {
+                    val res = vaultManager.decryptToMemory(entry, maxBytes = 16 * 1024 * 1024)
+                    res.fold(
+                        onSuccess = { bytes ->
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.InMemoryImage(
+                                        title = entry.originalName,
+                                        bytes = bytes,
+                                        sizeBytes = entry.sizeBytes,
+                                        sourceLabel = "保险箱纯内存解密"
+                                    )
+                                )
+                            }
+                        },
+                        onFailure = { emitToast("解密预览失败：${it.message}") }
+                    )
+                }
+            }
+            entry.isTextPreviewable -> {
+                _uiState.update {
+                    it.copy(
+                        previewState = PreviewModalState.Text(
+                            node = null,
+                            title = entry.originalName,
+                            content = "",
+                            loadedBytes = 0L,
+                            totalBytes = entry.sizeBytes,
+                            hasMore = false,
+                            isLoading = true,
+                            isEditable = false
+                        )
+                    )
+                }
+                viewModelScope.launch {
+                    val res = vaultManager.decryptToMemory(entry, maxBytes = 2 * 1024 * 1024)
+                    res.fold(
+                        onSuccess = { bytes ->
+                            val txt = ZipArchiveEngine.decodeTextAutoUtf8OrGbk(bytes)
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.Text(
+                                        node = null,
+                                        title = entry.originalName,
+                                        content = txt,
+                                        loadedBytes = bytes.size.toLong(),
+                                        totalBytes = entry.sizeBytes,
+                                        hasMore = false,
+                                        isLoading = false,
+                                        isEditable = false
+                                    )
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update {
+                                it.copy(
+                                    previewState = PreviewModalState.Text(
+                                        node = null,
+                                        title = entry.originalName,
+                                        content = "",
+                                        loadedBytes = 0L,
+                                        totalBytes = 0L,
+                                        hasMore = false,
+                                        isLoading = false,
+                                        error = err.message
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            entry.isPdf -> {
+                _uiState.update {
+                    it.copy(
+                        previewState = PreviewModalState.Pdf(
+                            node = null,
+                            title = entry.originalName,
+                            sizeBytes = entry.sizeBytes,
+                            resolvedFile = null,
+                            isLoading = true,
+                            isEphemeralTemp = true
+                        )
+                    )
+                }
+                viewModelScope.launch {
+                    val res = vaultManager.decryptToEphemeralFile(entry)
+                    _uiState.update {
+                        it.copy(
+                            previewState = PreviewModalState.Pdf(
+                                node = null,
+                                title = entry.originalName,
+                                sizeBytes = entry.sizeBytes,
+                                resolvedFile = res.getOrNull(),
+                                isLoading = false,
+                                isEphemeralTemp = true,
+                                error = res.exceptionOrNull()?.message
+                            )
+                        )
+                    }
+                }
+            }
+            else -> emitToast("此格式暂不支持内存预览，请先点击右侧「移出」解密后打开")
+        }
+    }
+
+    fun restoreVaultEntries(entries: List<VaultEntry>) {
+        if (entries.isEmpty()) return
+        val fallback = File(PathRouter.resolveChild(storageRepo.getPrimaryRootPath(), "Download/VaultRestored"))
+        viewModelScope.launch {
+            val res = vaultManager.exportAndRestore(entries, fallback)
+            res.fold(
+                onSuccess = { count ->
+                    emitToast("已解密还原 $count 个文件到原目录")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err -> emitToast("还原失败：${err.message}") }
+            )
+        }
+    }
+
+    fun permanentlyDeleteVaultEntries(entries: List<VaultEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val res = vaultManager.permanentlyDelete(entries)
+            res.fold(
+                onSuccess = { count -> emitToast("已彻底销毁 $count 个加密文件") },
+                onFailure = { err -> emitToast("销毁失败：${err.message}") }
+            )
+        }
+    }
+
+    // --- Photo EXIF Inspector & Lossless Privacy Scrubber ---
+
+    fun openPhotoExif(node: FileNode) {
+        _uiState.update { it.copy(photoExifState = PhotoExifSheetState(node = node, isLoading = true)) }
+        viewModelScope.launch {
+            val fileRes = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }
+            val file = fileRes.getOrElse { err ->
+                _uiState.update {
+                    it.copy(photoExifState = PhotoExifSheetState(node = node, isLoading = false, error = "无法读取图片：${err.message}"))
+                }
+                return@launch
+            }
+            val exifRes = PhotoExifHelper.readExif(file)
+            _uiState.update {
+                it.copy(
+                    photoExifState = PhotoExifSheetState(
+                        node = node,
+                        isLoading = false,
+                        info = exifRes.getOrNull(),
+                        error = exifRes.exceptionOrNull()?.message
+                    )
+                )
+            }
+        }
+    }
+
+    fun closePhotoExif() {
+        _uiState.update { it.copy(photoExifState = null) }
+    }
+
+    fun exportCleanPhotoCopy(node: FileNode) {
+        _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = true)) }
+        viewModelScope.launch {
+            val src = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }.getOrNull()
+            if (src == null) {
+                emitToast("无法读取原图片")
+                _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = false)) }
+                return@launch
+            }
+            val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+            val rawParent = node.parentPath.ifBlank { storageRepo.getPrimaryRootPath() }
+            val destDir = if (PathRouter.isRestrictedAndroidPath(rawParent, allowedRoots)) {
+                PathRouter.resolveChild(storageRepo.getPrimaryRootPath(), "Download")
+            } else rawParent
+
+            val stem = node.name.substringBeforeLast('.').ifBlank { node.name }
+            val ext = node.extension.lowercase().let { if (it in setOf("heic", "heif")) "jpg" else it.ifBlank { "jpg" } }
+            val existing = engine.listDirectory(destDir, showHidden = true).items.map { it.name }.toSet()
+            val cleanName = PathRouter.generateNonConflictingName(existing, "${stem}_无隐私.$ext", isDirectory = false)
+            val targetFile = File(PathRouter.resolveChild(destDir, cleanName))
+
+            val res = PhotoExifHelper.stripPrivacyToFile(src, targetFile)
+            _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = false)) }
+            res.fold(
+                onSuccess = { out ->
+                    engine.invalidateCache(destDir)
+                    emitToast("已生成无隐私副本：${out.name}")
+                    refreshCurrentDirectory(forceReload = true)
+                    closePhotoExif()
+                },
+                onFailure = { err -> emitToast("生成失败：${err.message}") }
+            )
+        }
+    }
+
+    fun stripPhotoExifInPlace(node: FileNode) {
+        if (node.backend != StorageBackend.LOCAL_POSIX && node.backend != StorageBackend.SD_CARD) {
+            emitToast("受限目录不支持原地改写，请使用「一键生成无隐私副本」")
+            return
+        }
+        val origFile = File(node.path)
+        if (!origFile.canWrite()) {
+            emitToast("原文件不可写，请使用「一键生成无隐私副本」")
+            return
+        }
+        _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = true)) }
+        viewModelScope.launch {
+            val res = PhotoExifHelper.stripPrivacyToFile(origFile, origFile)
+            res.fold(
+                onSuccess = {
+                    engine.invalidateCache(node.parentPath)
+                    emitToast("已无损抹除原图 GPS 与拍摄隐私")
+                    openPhotoExif(node)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = false)) }
+                    emitToast("抹除失败：${err.message}")
+                }
+            )
+        }
+    }
+
+    fun shareCleanPhotoCopy(node: FileNode) {
+        _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = true)) }
+        viewModelScope.launch {
+            val src = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }.getOrNull()
+            if (src == null) {
+                emitToast("无法读取图片")
+                _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = false)) }
+                return@launch
+            }
+            val dir = File(app.cacheDir, "folio_preview").apply { mkdirs() }
+            val stem = node.name.substringBeforeLast('.').ifBlank { "photo" }
+            val ext = node.extension.lowercase().let { if (it in setOf("heic", "heif")) "jpg" else it.ifBlank { "jpg" } }
+            val cleanTemp = File(dir, "${stem}_clean.$ext")
+            val res = PhotoExifHelper.stripPrivacyToFile(src, cleanTemp)
+            _uiState.update { it.copy(photoExifState = it.photoExifState?.copy(isScrubbing = false)) }
+            res.fold(
+                onSuccess = { out ->
+                    ExternalFileOpener.shareLocalFile(app, out, "image/*")
+                },
+                onFailure = { err -> emitToast("去隐私分享失败：${err.message}") }
+            )
+        }
+    }
+
     override fun onCleared() {
         cleanupZipEphemeralCache()
+        vaultManager.lock()
         super.onCleared()
     }
 

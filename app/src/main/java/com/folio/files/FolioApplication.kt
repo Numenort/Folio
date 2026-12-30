@@ -18,6 +18,7 @@ import com.folio.files.engine.ShizukuEngine
 import com.folio.files.engine.StorageAnalyzer
 import com.folio.files.engine.UnifiedFileEngine
 import com.folio.files.lan.LanTransferController
+import com.folio.files.vault.VaultManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 
@@ -52,6 +53,13 @@ class FolioApplication : Application(), ImageLoaderFactory {
 
     val tagsStore: FileTagsStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         FileTagsStore(File(filesDir, "folio_tags.json"))
+    }
+
+    val vaultManager: VaultManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        VaultManager(
+            vaultDir = File(filesDir, "vault"),
+            ephemeralDir = File(cacheDir, "vault_ephemeral")
+        )
     }
 
     override fun onCreate() {

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -56,6 +57,7 @@ import com.folio.files.ui.components.ItemContextMenuSheet
 import com.folio.files.ui.components.LanTransferOverlay
 import com.folio.files.ui.components.LargeFilesView
 import com.folio.files.ui.components.PathJumpDialog
+import com.folio.files.ui.components.PhotoExifBottomSheet
 import com.folio.files.ui.components.QuickLookOverlay
 import com.folio.files.ui.components.RecentsFilesView
 import com.folio.files.ui.components.SelectionActionDock
@@ -69,7 +71,9 @@ import com.folio.files.ui.components.TaggedFilesScreen
 import com.folio.files.ui.components.TextInputDialog
 import com.folio.files.ui.components.TopBrowserBar
 import com.folio.files.ui.components.TrashScreen
+import com.folio.files.ui.components.VaultScreen
 import com.folio.files.ui.components.ZipBrowserOverlay
+import com.folio.files.vault.VaultEntry
 import com.folio.files.ui.theme.FolioTheme
 import com.folio.files.ui.viewmodel.FileBrowserViewModel
 import com.folio.files.ui.viewmodel.PreviewModalState
@@ -107,6 +111,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            LaunchedEffect(state.isVaultMode) {
+                if (state.isVaultMode) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             FolioTheme(themeMode = state.themeMode) {
                 FolioBrowserScreen(
                     viewModel = viewModel,
@@ -123,6 +134,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshDisplayRate()
         viewModel.onResumeRefresh()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Auto-lock Privacy Vault and wipe in-memory AES key whenever app goes to background
+        if (!isChangingConfigurations) {
+            viewModel.lockVault()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -198,6 +217,7 @@ private fun FolioBrowserScreen(
     var tagTargets by remember { mutableStateOf<List<FileNode>?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileNode>?>(null) }
     var trashPermanentTargets by remember { mutableStateOf<List<TrashedItem>?>(null) }
+    var vaultDeleteTargets by remember { mutableStateOf<List<VaultEntry>?>(null) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var compressTargets by remember { mutableStateOf<List<FileNode>?>(null) }
 
@@ -223,6 +243,7 @@ private fun FolioBrowserScreen(
         state.isSearchActive ||
         state.activeTagView != null ||
         state.isSplitPaneMode ||
+        state.isVaultMode ||
         state.isTrashMode ||
         state.isRecentsMode ||
         state.isUsageChartMode ||
@@ -253,6 +274,8 @@ private fun FolioBrowserScreen(
                 isUsageChartMode = state.isUsageChartMode,
                 isRecentsMode = state.isRecentsMode,
                 isTrashMode = state.isTrashMode,
+                isVaultMode = state.isVaultMode,
+                vaultState = state.vaultState,
                 isSplitPaneMode = state.isSplitPaneMode,
                 activeTagView = state.activeTagView,
                 tagCounts = state.tagCounts,
@@ -275,6 +298,10 @@ private fun FolioBrowserScreen(
                 },
                 onOpenTrash = {
                     viewModel.setTrashMode(true)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenVault = {
+                    viewModel.setVaultMode(true)
                     scope.launch { drawerState.close() }
                 },
                 onOpenLanTransfer = {
@@ -313,6 +340,7 @@ private fun FolioBrowserScreen(
                         contentSearchRegex = state.contentSearchState.useRegex,
                         isSearchingDeep = state.isSearchingDeep,
                         itemCount = when {
+                            state.isVaultMode -> state.vaultState.entries.size
                             state.isTrashMode -> state.trashedItems.size
                             state.isRecentsMode -> state.recentFiles.size
                             state.activeTagView != null -> state.taggedFiles.size
@@ -323,6 +351,7 @@ private fun FolioBrowserScreen(
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
                         isTrashMode = state.isTrashMode,
+                        isVaultMode = state.isVaultMode,
                         isSplitPaneMode = state.isSplitPaneMode,
                         activeTagTitle = state.activeTagView?.label,
                         isLanServerRunning = state.lanServerState.isRunning,
@@ -431,6 +460,19 @@ private fun FolioBrowserScreen(
                             onLocateFolder = viewModel::locateNodeFolder,
                             onRemoveTag = viewModel::removeTagFromNode,
                             onDeleteFile = { node -> deleteTargets = listOf(node) }
+                        )
+                    } else if (state.isVaultMode) {
+                        VaultScreen(
+                            state = state.vaultState,
+                            onSetupVault = viewModel::setupVault,
+                            onUnlockWithPin = viewModel::unlockVaultWithPin,
+                            onUnlockWithBiometric = viewModel::unlockVaultWithBiometric,
+                            onLockVault = viewModel::lockVault,
+                            onToggleBiometric = viewModel::setVaultBiometricEnabled,
+                            onChangePin = viewModel::changeVaultPin,
+                            onOpenEntry = viewModel::openVaultEntry,
+                            onRestoreEntries = viewModel::restoreVaultEntries,
+                            onRequestDeleteEntries = { targets -> vaultDeleteTargets = targets }
                         )
                     } else if (state.isTrashMode) {
                         TrashScreen(
@@ -566,6 +608,7 @@ private fun FolioBrowserScreen(
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
+                            !state.isVaultMode &&
                             !state.isSplitPaneMode &&
                             state.activeTagView == null &&
                             state.accessState == DirectoryAccessState.ACCESSIBLE,
@@ -579,6 +622,7 @@ private fun FolioBrowserScreen(
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
+                            !state.isVaultMode &&
                             !state.isSplitPaneMode &&
                             state.activeTagView == null &&
                             !(state.isSearchActive && state.searchScopeMode == SearchScopeMode.CONTENT_GREP) &&
@@ -629,6 +673,7 @@ private fun FolioBrowserScreen(
                 onClose = viewModel::closePreview,
                 onOpenExternally = viewModel::openExternally,
                 onShareNode = viewModel::shareNode,
+                onInspectExif = viewModel::openPhotoExif,
                 onEnsureImageLoaded = viewModel::ensureImageLoaded,
                 onLoadMoreText = viewModel::loadMoreTextPreview,
                 onSaveText = viewModel::saveTextFile
@@ -706,6 +751,8 @@ private fun FolioBrowserScreen(
             onBrowseZip = { viewModel.openZipBrowser(node) },
             onExtractZip = { viewModel.extractZipNodeDirect(node) },
             onCompressZip = { compressTargets = listOf(node) },
+            onInspectExif = { viewModel.openPhotoExif(node) },
+            onMoveToVault = { viewModel.moveNodesToVault(listOf(node)) },
             onEditTags = { tagTargets = listOf(node) },
             onCopy = {
                 viewModel.clearSelection()
@@ -825,6 +872,30 @@ private fun FolioBrowserScreen(
             titleOverride = "清空本地回收站",
             onConfirmPermanent = { viewModel.emptyTrash() },
             onDismiss = { showEmptyTrashConfirm = false }
+        )
+    }
+
+    vaultDeleteTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            DeleteConfirmDialog(
+                count = targets.size,
+                firstName = targets.first().originalName,
+                canMoveToTrash = false,
+                titleOverride = "彻底销毁保险箱加密文件",
+                onConfirmPermanent = { viewModel.permanentlyDeleteVaultEntries(targets) },
+                onDismiss = { vaultDeleteTargets = null }
+            )
+        }
+    }
+
+    state.photoExifState?.let { exifState ->
+        PhotoExifBottomSheet(
+            state = exifState,
+            onExportCleanCopy = viewModel::exportCleanPhotoCopy,
+            onStripInPlace = viewModel::stripPhotoExifInPlace,
+            onShareCleanCopy = viewModel::shareCleanPhotoCopy,
+            onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            onDismiss = viewModel::closePhotoExif
         )
     }
 

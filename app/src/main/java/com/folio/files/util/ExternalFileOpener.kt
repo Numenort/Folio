@@ -71,6 +71,24 @@ object ExternalFileOpener {
         }
     }
 
+    fun shareLocalFile(
+        context: Context,
+        file: File,
+        mimeType: String = "image/*"
+    ): Result<Unit> = runCatching {
+        val authority = "${context.packageName}.fileprovider"
+        val uri = FileProvider.getUriForFile(context, authority, file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(intent, "分享无隐私照片").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
     suspend fun materializeToTempFile(
         context: Context,
         engine: UnifiedFileEngine,

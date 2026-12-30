@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -104,6 +105,7 @@ fun QuickLookOverlay(
     onClose: () -> Unit,
     onOpenExternally: (FileNode) -> Unit,
     onShareNode: (FileNode) -> Unit,
+    onInspectExif: (FileNode) -> Unit = {},
     onEnsureImageLoaded: (FileNode) -> Unit,
     onLoadMoreText: () -> Unit,
     onSaveText: (FileNode, String) -> Unit
@@ -115,6 +117,7 @@ fun QuickLookOverlay(
             onClose = onClose,
             onOpenExternally = onOpenExternally,
             onShareNode = onShareNode,
+            onInspectExif = onInspectExif,
             onEnsureImageLoaded = onEnsureImageLoaded
         )
         is PreviewModalState.InMemoryImage -> InMemoryImageQuickLook(
@@ -142,6 +145,7 @@ private fun ImageGalleryQuickLook(
     onClose: () -> Unit,
     onOpenExternally: (FileNode) -> Unit,
     onShareNode: (FileNode) -> Unit,
+    onInspectExif: (FileNode) -> Unit,
     onEnsureImageLoaded: (FileNode) -> Unit
 ) {
     val safeInitial = state.initialIndex.coerceIn(0, (state.nodes.size - 1).coerceAtLeast(0))
@@ -216,6 +220,9 @@ private fun ImageGalleryQuickLook(
                     color = Color.White.copy(alpha = 0.72f)
                 )
             }
+            IconButton(onClick = { onInspectExif(currentNode) }) {
+                Icon(Icons.Rounded.Info, contentDescription = "照片 EXIF 与隐私抹除", tint = Color.White)
+            }
             IconButton(onClick = { onShareNode(currentNode) }) {
                 Icon(Icons.Rounded.Share, contentDescription = "分享图片", tint = Color.White)
             }
@@ -265,7 +272,7 @@ private fun InMemoryImageQuickLook(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "压缩包内存预览（不占磁盘）· ${FileFormatters.formatSize(state.sizeBytes)}",
+                    text = "${state.sourceLabel}（不占磁盘）· ${FileFormatters.formatSize(state.sizeBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.72f)
                 )

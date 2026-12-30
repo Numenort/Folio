@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
@@ -60,6 +61,7 @@ import com.folio.files.model.ShizukuStatus
 import com.folio.files.model.StorageVolumeInfo
 import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.util.FileFormatters
+import com.folio.files.vault.VaultUiState
 
 @Composable
 fun SidebarDrawer(
@@ -72,6 +74,8 @@ fun SidebarDrawer(
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
     isTrashMode: Boolean = false,
+    isVaultMode: Boolean = false,
+    vaultState: VaultUiState = VaultUiState(),
     isSplitPaneMode: Boolean = false,
     activeTagView: FinderTagColor? = null,
     tagCounts: Map<FinderTagColor, Int> = emptyMap(),
@@ -82,6 +86,7 @@ fun SidebarDrawer(
     onNavigate: (String) -> Unit,
     onOpenRecents: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenVault: () -> Unit = {},
     onOpenLanTransfer: () -> Unit,
     onToggleSplitPane: () -> Unit = {},
     onOpenTag: (FinderTagColor) -> Unit = {},
@@ -151,7 +156,7 @@ fun SidebarDrawer(
             SectionHeader("存储位置")
 
             volumes.forEach { volume ->
-                val isSelected = !isUsageChartMode && !isRecentsMode && !isTrashMode &&
+                val isSelected = !isUsageChartMode && !isRecentsMode && !isTrashMode && !isVaultMode &&
                     !isSplitPaneMode && activeTagView == null && currentPath == volume.rootPath
                 VolumeCardRow(
                     volume = volume,
@@ -203,6 +208,19 @@ fun SidebarDrawer(
                 badgeColor = if (trashSummary.itemCount > 0) Color(0xFFF59E0B) else palette.textMuted,
                 selected = isTrashMode,
                 onClick = onOpenTrash
+            )
+            DrawerNavItem(
+                icon = Icons.Rounded.Lock,
+                iconTint = Color(0xFFEC4899),
+                label = "隐私保险箱",
+                badge = when {
+                    vaultState.isUnlocked -> "已解锁 · ${vaultState.entries.size}"
+                    vaultState.isInitialized -> "已锁定"
+                    else -> "AES-256"
+                },
+                badgeColor = if (vaultState.isUnlocked) palette.success else Color(0xFFEC4899),
+                selected = isVaultMode,
+                onClick = onOpenVault
             )
 
             Spacer(Modifier.height(10.dp))

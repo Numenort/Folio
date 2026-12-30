@@ -119,7 +119,8 @@ fun ZipBrowserOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     val meta = state.index?.let { idx ->
-                        "${idx.totalFileCount} 个文件 · 解压约 ${FileFormatters.formatSize(idx.totalUncompressedBytes)} · ${idx.charsetName} · 免解压预览"
+                        val fmtTag = if (idx.formatLabel == "ZIP") "ZIP (${idx.charsetName})" else idx.formatLabel
+                        "$fmtTag · ${idx.totalFileCount} 个文件 · 解压约 ${FileFormatters.formatSize(idx.totalUncompressedBytes)} · 免解压预览"
                     } ?: "正在索引压缩包..."
                     Text(
                         text = meta,
