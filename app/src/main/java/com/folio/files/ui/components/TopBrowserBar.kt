@@ -114,6 +114,7 @@ fun TopBrowserBar(
     onOpenSortSheet: () -> Unit,
     onToggleUsageChart: () -> Unit,
     onToggleTabStrip: () -> Unit,
+    onLongClickTabBadge: () -> Unit = {},
     onSwitchTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onAddTab: () -> Unit,
@@ -242,11 +243,14 @@ fun TopBrowserBar(
                     )
                 }
 
-                // Tab count badge (one-tap to reveal multi-tab strip or open new tab)
+                // Browser-style tab count badge: tap opens visual Multi-Page Switcher, long-press spawns new page
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onToggleTabStrip)
+                        .combinedClickable(
+                            onClick = onToggleTabStrip,
+                            onLongClick = onLongClickTabBadge
+                        )
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -305,21 +309,6 @@ fun TopBrowserBar(
                     onLongClick = onBreadcrumbLongClick
                 )
             }
-        }
-
-        // Collapsible multi-tab strip (always shown when >=2 tabs or user toggled)
-        AnimatedVisibility(
-            visible = !isSearchActive && (showTabStrip || tabs.size > 1),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            TabStripRow(
-                tabs = tabs,
-                activeTabId = activeTabId,
-                onSwitchTab = onSwitchTab,
-                onCloseTab = onCloseTab,
-                onAddTab = onAddTab
-            )
         }
 
         // Non-blocking background transfer progress bar
@@ -386,75 +375,6 @@ private fun BreadcrumbStrip(
                         .size(16.dp)
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun TabStripRow(
-    tabs: List<BrowserTab>,
-    activeTabId: String,
-    onSwitchTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onAddTab: () -> Unit
-) {
-    val palette = FolioThemeTokens.palette
-    val scrollState = rememberScrollState()
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scrollState)
-            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        tabs.forEach { tab ->
-            val isActive = tab.id == activeTabId
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isActive) palette.textPrimary else palette.surfaceSubtle)
-                    .clickable { onSwitchTab(tab.id) }
-                    .padding(start = 10.dp, end = if (tabs.size > 1) 6.dp else 10.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = tab.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isActive) palette.surfaceElevated else palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (tabs.size > 1) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭标签",
-                        tint = if (isActive) palette.surfaceElevated.copy(alpha = 0.75f) else palette.textMuted,
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .clickable { onCloseTab(tab.id) }
-                    )
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(palette.surfaceSubtle)
-                .clickable(onClick = onAddTab),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "新建标签页",
-                tint = palette.textSecondary,
-                modifier = Modifier.size(16.dp)
-            )
         }
     }
 }

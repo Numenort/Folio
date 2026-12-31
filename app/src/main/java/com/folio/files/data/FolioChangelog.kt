@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 20,
+            versionName = "1.9.2",
+            title = "浏览器式多页面卡片切换视图",
+            highlights = listOf(
+                "点击顶部圆环左侧的数字页签按钮，不再仅展开单行条，而是进入仿手机浏览器的全屏 2 列可视化「多页面切换」总览视图（支持最多 12 个同时打开的页面）",
+                "每个页面卡片实时缩略展示该目录的前 5 项文件与彩色分类图标、当前路径、项目数与选中高亮边框，支持点卡片秒切、点右上角 × 关闭、长按或点底部「复制当前页」克隆页面、一键「仅留当前」批量关闭其他页",
+                "底部内置「新页直达」快捷入口（内部存储 / SD 卡 / Download / DCIM / 收藏夹等），一键在新页面打开目标目录；长按顶部数字角标也可直接快速新建页面"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 19,
             versionName = "1.9.1",
             title = "视频倒放丝滑加速引擎 · 最近文件新增「音频」分类",

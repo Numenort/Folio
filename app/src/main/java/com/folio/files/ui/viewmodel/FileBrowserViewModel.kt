@@ -60,6 +60,7 @@ import com.folio.files.model.StorageAnalysisState
 import com.folio.files.model.StorageBackend
 import com.folio.files.model.StorageUsageItem
 import com.folio.files.model.StorageVolumeInfo
+import com.folio.files.model.TabPreviewRow
 import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
@@ -166,6 +167,7 @@ data class FileBrowserUiState(
     val customFavorites: List<FavoriteItem> = emptyList(),
     val tabs: List<BrowserTab> = emptyList(),
     val activeTabId: String = "",
+    val isTabSwitcherVisible: Boolean = false,
     val currentPath: String = PathRouter.DEFAULT_PRIMARY_ROOT,
     val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
     val items: List<FileNode> = emptyList(),
@@ -536,6 +538,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             closePreview()
             return true
         }
+        if (state.isTabSwitcherVisible) {
+            setTabSwitcherVisible(false)
+            return true
+        }
         if (state.textDiffState != null) {
             closeTextDiff()
             return true
@@ -647,49 +653,116 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setTabSwitcherVisible(visible: Boolean) {
+        _uiState.update { it.copy(isTabSwitcherVisible = visible) }
+    }
+
+    fun toggleTabSwitcher() {
+        _uiState.update { it.copy(isTabSwitcherVisible = !it.isTabSwitcherVisible) }
+    }
+
     fun openNewTab(initialPath: String? = null) {
         val state = _uiState.value
-        if (state.tabs.size >= 8) {
-            emitToast("最多同时打开 8 个标签页")
+        if (state.tabs.size >= MAX_BROWSER_TABS) {
+            emitToast("最多同时打开 $MAX_BROWSER_TABS 个页面")
             return
         }
         val path = PathRouter.normalize(initialPath ?: state.currentPath)
+        val cachedItems = engine.getCachedListing(path, state.sortConfig.showHidden)?.items.orEmpty()
         val newTab = BrowserTab(
             id = UUID.randomUUID().toString(),
             currentPath = path,
-            title = PathRouter.displayNameOf(path, state.volumes)
+            title = PathRouter.displayNameOf(path, state.volumes),
+            itemCount = cachedItems.size,
+            previewRows = buildTabPreviewRows(cachedItems)
         )
         _uiState.update {
             it.copy(
                 tabs = it.tabs + newTab,
                 activeTabId = newTab.id,
+                isTabSwitcherVisible = false,
                 currentPath = path,
                 breadcrumbs = PathRouter.buildBreadcrumbs(path, it.volumes),
                 selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
                 isSearchActive = false,
                 searchQuery = "",
-                isDeepSearch = false
+                isDeepSearch = false,
+                isUsageChartMode = false,
+                isRecentsMode = false,
+                isTrashMode = false,
+                isVaultMode = false,
+                isSplitPaneMode = false,
+                activeTagView = null
             )
         }
         refreshCurrentDirectory(forceReload = false)
     }
 
-    fun switchTab(tabId: String) {
+    fun duplicateTab(tabId: String) {
         val state = _uiState.value
-        if (tabId == state.activeTabId) return
-        val targetTab = state.tabs.firstOrNull { it.id == tabId } ?: return
+        if (state.tabs.size >= MAX_BROWSER_TABS) {
+            emitToast("最多同时打开 $MAX_BROWSER_TABS 个页面")
+            return
+        }
+        val source = state.tabs.firstOrNull { it.id == tabId } ?: state.activeTab ?: return
+        val copyTab = source.copy(
+            id = UUID.randomUUID().toString(),
+            lastVisitedMs = System.currentTimeMillis()
+        )
         _uiState.update {
             it.copy(
-                activeTabId = targetTab.id,
-                currentPath = targetTab.currentPath,
-                breadcrumbs = PathRouter.buildBreadcrumbs(targetTab.currentPath, it.volumes),
+                tabs = it.tabs + copyTab,
+                activeTabId = copyTab.id,
+                isTabSwitcherVisible = false,
+                currentPath = copyTab.currentPath,
+                breadcrumbs = PathRouter.buildBreadcrumbs(copyTab.currentPath, it.volumes),
                 selectedPaths = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",
-                isDeepSearch = false
+                isDeepSearch = false,
+                isUsageChartMode = false,
+                isRecentsMode = false,
+                isTrashMode = false,
+                isVaultMode = false,
+                isSplitPaneMode = false,
+                activeTagView = null
             )
         }
         refreshCurrentDirectory(forceReload = false)
+        emitToast("已在新页面打开「${copyTab.title}」")
+    }
+
+    fun switchTab(tabId: String) {
+        val state = _uiState.value
+        val targetTab = state.tabs.firstOrNull { it.id == tabId } ?: return
+        val now = System.currentTimeMillis()
+        val sameTab = tabId == state.activeTabId
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs.map { t -> if (t.id == tabId) t.copy(lastVisitedMs = now) else t },
+                activeTabId = targetTab.id,
+                isTabSwitcherVisible = false,
+                currentPath = targetTab.currentPath,
+                breadcrumbs = PathRouter.buildBreadcrumbs(targetTab.currentPath, it.volumes),
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
+                isSearchActive = false,
+                searchQuery = "",
+                isDeepSearch = false,
+                isUsageChartMode = false,
+                isRecentsMode = false,
+                isTrashMode = false,
+                isVaultMode = false,
+                isSplitPaneMode = false,
+                activeTagView = null
+            )
+        }
+        if (!sameTab || state.isUsageChartMode || state.isRecentsMode || state.isTrashMode || state.isVaultMode || state.activeTagView != null) {
+            refreshCurrentDirectory(forceReload = false)
+        }
     }
 
     fun closeTab(tabId: String) {
@@ -698,7 +771,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val idx = state.tabs.indexOfFirst { it.id == tabId }
         if (idx < 0) return
         val remaining = state.tabs.filterNot { it.id == tabId }
-        val nextActive = if (tabId == state.activeTabId) {
+        val wasActive = tabId == state.activeTabId
+        val nextActive = if (wasActive) {
             remaining[minOf(idx, remaining.lastIndex)]
         } else {
             remaining.firstOrNull { it.id == state.activeTabId } ?: remaining.first()
@@ -712,7 +786,59 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 selectedPaths = emptySet()
             )
         }
-        refreshCurrentDirectory(forceReload = false)
+        if (wasActive) {
+            refreshCurrentDirectory(forceReload = false)
+        }
+    }
+
+    fun closeOtherTabs(keepTabId: String) {
+        val state = _uiState.value
+        if (state.tabs.size <= 1) return
+        val keep = state.tabs.firstOrNull { it.id == keepTabId } ?: state.activeTab ?: return
+        val closedCount = state.tabs.size - 1
+        _uiState.update {
+            it.copy(
+                tabs = listOf(keep),
+                activeTabId = keep.id,
+                currentPath = keep.currentPath,
+                breadcrumbs = PathRouter.buildBreadcrumbs(keep.currentPath, it.volumes),
+                selectedPaths = emptySet()
+            )
+        }
+        emitToast("已关闭其余 $closedCount 个页面")
+    }
+
+    private fun buildTabPreviewRows(nodes: List<FileNode>): List<TabPreviewRow> {
+        if (nodes.isEmpty()) return emptyList()
+        return nodes.take(6).map { n ->
+            TabPreviewRow(
+                name = n.appLabel ?: n.name,
+                isDirectory = n.isDirectory,
+                extension = n.extension,
+                meta = n.displayMeta
+            )
+        }
+    }
+
+    private fun updateActiveTabPreview(
+        tabs: List<BrowserTab>,
+        activeTabId: String,
+        path: String,
+        sortedItems: List<FileNode>
+    ): List<BrowserTab> {
+        val normPath = PathRouter.normalize(path)
+        val preview = buildTabPreviewRows(sortedItems)
+        return tabs.map { tab ->
+            if (tab.id == activeTabId && PathRouter.normalize(tab.currentPath) == normPath) {
+                tab.copy(itemCount = sortedItems.size, previewRows = preview)
+            } else {
+                tab
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_BROWSER_TABS = 12
     }
 
     fun refreshCurrentDirectory(forceReload: Boolean = true) {
@@ -746,6 +872,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 rawCurrentItems = cachedListing.items
                 _uiState.update {
                     it.copy(
+                        tabs = updateActiveTabPreview(it.tabs, it.activeTabId, targetPath, cachedSorted),
                         items = applyLocalFilter(cachedSorted, it.searchQuery, it.isSearchActive && !it.isDeepSearch),
                         totalItemCount = cachedSorted.size,
                         accessState = cachedListing.accessState,
@@ -778,6 +905,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     rawCurrentItems = rawCached.items
                     _uiState.update { cur ->
                         cur.copy(
+                            tabs = updateActiveTabPreview(cur.tabs, cur.activeTabId, targetPath, sorted),
                             items = applyLocalFilter(sorted, cur.searchQuery, cur.isSearchActive && !cur.isDeepSearch),
                             totalItemCount = sorted.size,
                             accessState = rawCached.accessState,
@@ -811,6 +939,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     sorted
                 }
                 cur.copy(
+                    tabs = updateActiveTabPreview(cur.tabs, cur.activeTabId, targetPath, sorted),
                     items = displayItems,
                     totalItemCount = sorted.size,
                     isLoading = false,

@@ -75,6 +75,7 @@ import com.folio.files.ui.components.SortAndViewBottomSheet
 import com.folio.files.ui.components.SplitPaneSide
 import com.folio.files.ui.components.SplitPaneView
 import com.folio.files.ui.components.StorageDonutView
+import com.folio.files.ui.components.TabSwitcherOverlay
 import com.folio.files.ui.components.TagPickerBottomSheet
 import com.folio.files.ui.components.TaggedFilesScreen
 import com.folio.files.ui.components.TextDiffOverlay
@@ -266,7 +267,6 @@ private fun FolioBrowserScreen(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
 
-    var showTabStrip by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -328,6 +328,7 @@ private fun FolioBrowserScreen(
 
     val canHandleBack = drawerState.isOpen ||
         state.previewState !is PreviewModalState.None ||
+        state.isTabSwitcherVisible ||
         state.textDiffState != null ||
         state.folderDiffState != null ||
         state.showLanTransferOverlay ||
@@ -355,6 +356,7 @@ private fun FolioBrowserScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = state.previewState is PreviewModalState.None &&
+            !state.isTabSwitcherVisible &&
             state.zipBrowserState == null &&
             !state.showLanTransferOverlay,
         drawerContent = {
@@ -454,7 +456,7 @@ private fun FolioBrowserScreen(
                             else -> state.items.size
                         },
                         transferTask = state.transferTask,
-                        showTabStrip = showTabStrip,
+                        showTabStrip = state.isTabSwitcherVisible,
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
                         isTrashMode = state.isTrashMode,
@@ -480,11 +482,12 @@ private fun FolioBrowserScreen(
                         onOpenSortSheet = { showSortSheet = true },
                         onToggleUsageChart = viewModel::toggleUsageChartMode,
                         onToggleTabStrip = {
-                            if (state.tabs.size == 1 && !showTabStrip) {
-                                showTabStrip = true
-                            } else {
-                                showTabStrip = !showTabStrip
-                            }
+                            viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                            viewModel.toggleTabSwitcher()
+                        },
+                        onLongClickTabBadge = {
+                            viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                            viewModel.openNewTab()
                         },
                         onSwitchTab = { tabId ->
                             viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
@@ -798,6 +801,28 @@ private fun FolioBrowserScreen(
                 onStopScreenMirror = viewModel::stopScreenMirror,
                 onUpdateScreenMirrorConfig = viewModel::updateScreenMirrorConfig,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
+
+            // Browser-style Visual Multi-Page Tab Switcher Overlay
+            TabSwitcherOverlay(
+                visible = state.isTabSwitcherVisible,
+                tabs = state.tabs,
+                activeTabId = state.activeTabId,
+                volumes = state.volumes,
+                quickShortcuts = state.builtInShortcuts + state.customFavorites,
+                maxTabs = FileBrowserViewModel.MAX_BROWSER_TABS,
+                onSwitchTab = { tabId ->
+                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                    viewModel.switchTab(tabId)
+                },
+                onCloseTab = viewModel::closeTab,
+                onCloseOtherTabs = viewModel::closeOtherTabs,
+                onDuplicateTab = viewModel::duplicateTab,
+                onOpenNewTabAt = { targetPath ->
+                    viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+                    viewModel.openNewTab(targetPath)
+                },
+                onDismiss = { viewModel.setTabSwitcherVisible(false) }
             )
 
             // Dual-Pane Folder Diff & Incremental Sync Overlay

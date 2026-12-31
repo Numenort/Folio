@@ -29,12 +29,23 @@ data class SortConfig(
 )
 
 @Immutable
+data class TabPreviewRow(
+    val name: String,
+    val isDirectory: Boolean,
+    val extension: String = "",
+    val meta: String = ""
+)
+
+@Immutable
 data class BrowserTab(
     val id: String,
     val currentPath: String,
     val title: String,
     val backStack: List<String> = emptyList(),
-    val scrollIndexByPath: Map<String, Int> = emptyMap()
+    val scrollIndexByPath: Map<String, Int> = emptyMap(),
+    val itemCount: Int = 0,
+    val previewRows: List<TabPreviewRow> = emptyList(),
+    val lastVisitedMs: Long = System.currentTimeMillis()
 )
 
 enum class ClipboardOperation {
