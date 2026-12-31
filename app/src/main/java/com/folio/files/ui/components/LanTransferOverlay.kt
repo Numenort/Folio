@@ -1,5 +1,6 @@
 package com.folio.files.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +79,7 @@ import com.folio.files.lan.RemoteControlBackend
 import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.lan.ScreenResolutionPreset
 import com.folio.files.lan.ScreenStreamCodecMode
+import com.folio.files.model.ShizukuStatus
 import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.util.FileFormatters
@@ -93,6 +95,7 @@ fun LanTransferOverlay(
     screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
     remoteControlEnabled: Boolean = true,
     remoteControlBackend: RemoteControlBackend = RemoteControlBackend.NONE,
+    shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
     currentFolderPath: String,
     currentFolderLabel: String,
     primaryRootPath: String,
@@ -115,6 +118,8 @@ fun LanTransferOverlay(
     onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?, bitrateMbps: Int?, codecId: String?) -> Unit = { _, _, _, _, _ -> },
     onToggleRemoteControl: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenAppDetailsSettings: () -> Unit = {},
+    onRequestShizuku: () -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
     onCopiedToast: (String) -> Unit
 ) {
@@ -672,49 +677,111 @@ fun LanTransferOverlay(
                         }
                     }
 
-                    // Remote phone control toggle + live backend status
-                    Row(
+                    // Remote phone control toggle + 1-tap direct authorization buttons
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.surfaceSubtle.copy(alpha = 0.7f))
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surfaceSubtle.copy(alpha = 0.72f))
+                            .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "允许电脑操控手机",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                text = when {
-                                    serverState.readOnly -> "只读模式下已自动禁用远程操控"
-                                    !remoteControlEnabled -> "已关闭（电脑端仅可观看屏幕）"
-                                    else -> remoteControlBackend.label
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = when {
-                                    !remoteControlEnabled || serverState.readOnly -> palette.textMuted
-                                    remoteControlBackend != RemoteControlBackend.NONE -> palette.success
-                                    else -> palette.warning
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "允许远程操控本机",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        serverState.readOnly -> "只读模式下已自动禁用远程操控"
+                                        !remoteControlEnabled -> "已关闭（对方仅可观看屏幕）"
+                                        else -> remoteControlBackend.label
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        !remoteControlEnabled || serverState.readOnly -> palette.textMuted
+                                        remoteControlBackend != RemoteControlBackend.NONE -> palette.success
+                                        else -> palette.warning
+                                    }
+                                )
+                            }
+                            Switch(
+                                checked = remoteControlEnabled && !serverState.readOnly,
+                                enabled = !serverState.readOnly,
+                                onCheckedChange = onToggleRemoteControl
                             )
                         }
-                        if (remoteControlEnabled && remoteControlBackend == RemoteControlBackend.NONE) {
-                            TextButton(
-                                onClick = onOpenAccessibilitySettings,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+
+                        if (remoteControlEnabled && !serverState.readOnly && remoteControlBackend == RemoteControlBackend.NONE) {
+                            if (shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED || shizukuStatus == ShizukuStatus.NOT_RUNNING) {
+                                Button(
+                                    onClick = onRequestShizuku,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.success),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED) {
+                                            "一键授权 Shizuku（推荐 · 毫秒级跟手）"
+                                        } else {
+                                            "一键启动 Shizuku（推荐 · 毫秒级跟手）"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("开启无障碍", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                OutlinedButton(
+                                    onClick = onOpenAccessibilitySettings,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "一键直达无障碍授权",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    OutlinedButton(
+                                        onClick = onOpenAppDetailsSettings,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier.weight(0.9f)
+                                    ) {
+                                        Text(
+                                            text = "解锁受限设置",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Text(
+                                    text = "若系统提示「受限制的设置」无法打开无障碍：点「解锁受限设置」→ 右上角 ⋮ → 允许受限制的设置，再回来一键开启即可。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
                             }
                         }
-                        Switch(
-                            checked = remoteControlEnabled && !serverState.readOnly,
-                            enabled = !serverState.readOnly,
-                            onCheckedChange = onToggleRemoteControl
-                        )
                     }
 
                     Button(

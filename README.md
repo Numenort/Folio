@@ -59,6 +59,9 @@
 
 ## 版本更新历史（Changelog）
 
+### v1.12.2
+- **远程操控一键直达授权界面**：局域网面板新增一键授权/启动 Shizuku、Android 标准深链直达「Folio 局域网远程操控」无障碍开关页，以及 Android 13–15「解锁受限设置」一键跳转应用信息页；在主控端点击「操控：待授权」亦可远程在被控设备拉起授权界面并推送置顶快捷通知。
+
 ### v1.12.1
 - **修复平板端显示手机画面极小与手机端显示平板不全**：解除投屏弹窗继承的 `420px` 最大宽度限制并消除外边距裁切，平板采集端优先读取 `DisplayManager` 实时逻辑分辨率（`getRealMetrics`）彻底杜绝原生横屏平板画面截断。
 - **视频流元信息改为点击展开**：将编码/分辨率/帧率/码率选项与 9 项实时视频流元信息收纳入顶栏左上角紧凑状态胶囊（默认收起零占屏，点击以悬浮面板按需展开）。
@@ -162,7 +165,7 @@
 
 本仓库已配置 [Android CI Build](.github/workflows/android-build.yml)：
 
-- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 31 个套件 / 100 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
+- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 31 个套件 / 101 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
 - 在 GitHub 仓库的 **Actions → 对应构建记录 → Artifacts** 中可直接下载 `Folio-APK-<run_number>`。
 - 推送版本标签（例如 `git tag v1.9.1 && git push origin v1.9.1`）时，会自动创建 **GitHub Release** 并附上签名 APK。
 - 如需自动产出已签名的 Release APK，可在仓库 `Settings → Secrets and variables → Actions` 中配置以下 4 个 Secret：

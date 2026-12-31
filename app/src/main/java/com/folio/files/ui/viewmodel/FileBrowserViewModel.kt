@@ -1520,6 +1520,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openAppDetailsSettings() {
+        if (!lanController.openAppDetailsSettings()) {
+            emitToast("无法打开应用信息页，请手动前往系统设置 → 应用管理 → Folio")
+        }
+    }
+
     // --- Dual-Pane Folder Diff & Incremental Sync + Line-Level Text Diff ---
 
     fun openFolderDiff(recursive: Boolean = false) {

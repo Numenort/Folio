@@ -3283,7 +3283,18 @@
   $('smFpsSelect').onchange = pushScreenConfig;
   $('smBitrateSelect').onchange = pushScreenConfig;
   $('smQualSelect').onchange = pushScreenConfig;
-  $('btnSmControl').onclick = () => {
+  $('btnSmControl').onclick = async () => {
+    if (sm.controlUiEnabled && !sm.controlReady && sm.lastIsSharing) {
+      try {
+        const res = await fetch('/api/screen/request-control-auth', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        toast(data.message || data.error || '已在被控设备拉起授权界面');
+      } catch {
+        toast('请在被控手机的 Folio 局域网面板点击「一键授权」');
+      }
+      setTimeout(pollScreenStats, 1200);
+      return;
+    }
     sm.controlUiEnabled = !sm.controlUiEnabled;
     updateControlUiState();
     toast(sm.controlUiEnabled ? '已开启网页远程操控手机' : '已关闭网页远程操控（仅观看模式）');

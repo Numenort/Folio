@@ -116,6 +116,7 @@ class LanWebServer(
     private val mediaInfoProvider: ((File) -> Map<String, Any?>?)? = null,
     private val screenMirror: LanScreenMirrorEngine? = null,
     private val remoteControl: LanRemoteControlEngine? = null,
+    private val onRequestRemoteControlAuth: (() -> Pair<Boolean, String>)? = null,
     private val onAutoIdleStopped: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
@@ -597,6 +598,7 @@ class LanWebServer(
                 method == "GET" && path == "/api/screen/stats" -> handleScreenStats(output)
                 method == "POST" && path == "/api/screen/config" -> handleScreenConfig(input, output, headers)
                 method == "POST" && path == "/api/screen/control" -> handleScreenControl(input, output, headers)
+                method == "POST" && path == "/api/screen/request-control-auth" -> handleRequestRemoteControlAuth(output, clientIp)
                 method == "GET" && path == "/api/screen/ws" -> handleScreenControlWebSocket(socket, input, output, headers)
                 method == "GET" && path == "/api/screen/snapshot" -> handleScreenSnapshot(output)
                 method == "GET" && path == "/api/screen/h264" -> handleScreenH264Stream(socket, output, clientIp)
@@ -645,6 +647,26 @@ class LanWebServer(
             map["controlReady"] = false
         }
         sendJson(output, 200, "OK", map)
+    }
+
+    private fun handleRequestRemoteControlAuth(output: OutputStream, clientIp: String) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("ok" to false, "error" to "手机端当前为只读模式，已禁用远程操控"))
+            return
+        }
+        val rc = remoteControl
+        if (rc != null && !rc.enabled) {
+            sendJson(output, 403, "Forbidden", mapOf("ok" to false, "error" to "手机端已关闭「允许远程操控本机」开关"))
+            return
+        }
+        val trigger = onRequestRemoteControlAuth
+        if (trigger == null) {
+            sendJson(output, 501, "Not Implemented", mapOf("ok" to false, "error" to "当前设备不支持一键拉起授权页"))
+            return
+        }
+        val (ok, msg) = runCatching { trigger() }.getOrElse { false to "拉起授权失败：${it.message}" }
+        addLog(LanTransferDirection.ACTION, "远程请求操控授权", msg, clientIp)
+        sendJson(output, if (ok) 200 else 500, if (ok) "OK" else "Error", mapOf("ok" to ok, "message" to msg))
     }
 
     private fun handleScreenControl(input: InputStream, output: OutputStream, headers: Map<String, String>) {

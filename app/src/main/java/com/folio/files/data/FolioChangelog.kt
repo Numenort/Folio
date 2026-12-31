@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 30,
+            versionName = "1.12.2",
+            title = "远程操控一键直达授权界面（Shizuku / 无障碍 / 解锁受限设置）",
+            highlights = listOf(
+                "局域网「允许远程操控本机」卡片新增全套一键直达授权入口：已装 Shizuku 时可一键弹出授权框或拉起 Shizuku；无 Shizuku 时支持深链一键直达「Folio 局域网远程操控」无障碍开关页",
+                "针对 Android 13–15 侧载安装包系统拦截无障碍开关的问题，新增「解锁受限设置」一键跳转 Folio 应用信息页（右上角 ⋮ → 允许受限制的设置）",
+                "支持从主控端（平板 / 电脑网页）远程唤醒授权：当顶部按钮显示「操控：待授权」时，点击即可远程在被控手机上拉起授权界面并同步推送高优先级快捷通知，点击通知一键直达授权"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 29,
             versionName = "1.12.1",
             title = "修复平板/手机投屏画面比例与全屏 · 元信息改为点击展开",

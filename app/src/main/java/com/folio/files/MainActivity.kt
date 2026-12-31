@@ -949,7 +949,8 @@ private fun FolioBrowserScreen(
 
                     // Minimal translucent floating pill in immersive fullscreen mode:
                     // guarantees 1-tap Exit Fullscreen, Tab Switching, and Jump to Home even at 100% fullscreen!
-                    if (isImmersiveRemote && activeRemoteTab != null) {
+                    if (isImmersiveRemote) {
+                        val fsTabId = activeRemoteTab.id
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -964,7 +965,7 @@ private fun FolioBrowserScreen(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .clickable { remoteWebPool.exitFullscreen(activeRemoteTab.id) }
+                                    .clickable { remoteWebPool.exitFullscreen(fsTabId) }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1175,6 +1176,7 @@ private fun FolioBrowserScreen(
                 screenMirrorStats = state.screenMirrorStats,
                 remoteControlEnabled = state.remoteControlEnabled,
                 remoteControlBackend = state.remoteControlBackend,
+                shizukuStatus = state.shizukuStatus,
                 currentFolderPath = state.currentPath,
                 currentFolderLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
                 primaryRootPath = primaryRootPath,
@@ -1198,6 +1200,8 @@ private fun FolioBrowserScreen(
                 onUpdateScreenMirrorConfig = viewModel::updateScreenMirrorConfig,
                 onToggleRemoteControl = viewModel::setLanRemoteControlEnabled,
                 onOpenAccessibilitySettings = viewModel::openRemoteAccessibilitySettings,
+                onOpenAppDetailsSettings = viewModel::openAppDetailsSettings,
+                onRequestShizuku = viewModel::requestShizukuPermission,
                 onOpenQrScanner = viewModel::openQrScanner,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
             )

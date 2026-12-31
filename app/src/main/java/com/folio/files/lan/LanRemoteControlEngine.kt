@@ -2,8 +2,11 @@ package com.folio.files.lan
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -62,13 +65,55 @@ class LanRemoteControlEngine(
         )
     }
 
+    /**
+     * Builds an Android Settings deep-link Intent that highlights/opens `Folio 局域网远程操控`
+     * directly inside Accessibility settings on AOSP / Honor MagicOS / HyperOS / OneUI / Pixel,
+     * falling back gracefully to the Accessibility root screen on ROMs ignoring extras.
+     */
+    fun buildAccessibilitySettingsIntent(ctx: Context): Intent {
+        val componentFlat = ComponentName(
+            ctx.packageName,
+            FolioRemoteControlService::class.java.name
+        ).flattenToString()
+        val showArgs = Bundle().apply {
+            putString(":settings:fragment_args_key", componentFlat)
+        }
+        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            putExtra(":settings:fragment_args_key", componentFlat)
+            putExtra(":settings:show_fragment_args", showArgs)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+    }
+
+    fun buildAppDetailsSettingsIntent(ctx: Context): Intent {
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", ctx.packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+    }
+
     fun openAccessibilitySettings(): Boolean {
         val ctx = context ?: return false
+        val primary = runCatching {
+            ctx.startActivity(buildAccessibilitySettingsIntent(ctx))
+            true
+        }.getOrDefault(false)
+        if (primary) return true
         return runCatching {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            val fallback = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            ctx.startActivity(intent)
+            ctx.startActivity(fallback)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openAppDetailsSettings(): Boolean {
+        val ctx = context ?: return false
+        return runCatching {
+            ctx.startActivity(buildAppDetailsSettingsIntent(ctx))
             true
         }.getOrDefault(false)
     }

@@ -21,6 +21,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.folio.files.FolioApplication
 import com.folio.files.MainActivity
 import com.folio.files.engine.ShizukuController
+import com.folio.files.model.ShizukuStatus
 import com.folio.files.util.PhotoExifHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,7 @@ class LanTransferController(
         mediaInfoProvider = ::extractMediaInfo,
         screenMirror = screenMirror,
         remoteControl = remoteControl,
+        onRequestRemoteControlAuth = ::requestRemoteControlAuthOnDevice,
         onAutoIdleStopped = {
             stopScreenMirror()
             thumbCache.evictAll()
@@ -254,6 +256,81 @@ class LanTransferController(
     fun getRemoteControlBackend(): RemoteControlBackend = remoteControl.activeBackend()
 
     fun openRemoteAccessibilitySettings(): Boolean = remoteControl.openAccessibilitySettings()
+
+    fun openAppDetailsSettings(): Boolean = remoteControl.openAppDetailsSettings()
+
+    /**
+     * Triggered remotely from a connected tablet/PC when the user taps "操控：待授权":
+     * - If Shizuku is alive and awaiting permission, immediately pops the native 1-tap Shizuku dialog.
+     * - Otherwise launches Accessibility settings deep-link directly AND posts a heads-up notification
+     *   so even when Folio is backgrounded on Android 10–15, 1 tap jumps straight to authorization!
+     */
+    fun requestRemoteControlAuthOnDevice(): Pair<Boolean, String> {
+        shizukuController.refreshStateAndBind()
+        val backend = remoteControl.activeBackend()
+        if (backend != RemoteControlBackend.NONE) {
+            return true to "被控设备已就绪（${backend.label}）"
+        }
+        val shizukuStatus = shizukuController.status.value
+        if (shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED) {
+            shizukuController.requestPermission()
+            postRemoteAuthNotification(preferShizuku = true)
+            return true to "已在被控设备弹出 Shizuku 一键授权框，请在被控端点击「允许」"
+        }
+        val opened = remoteControl.openAccessibilitySettings()
+        postRemoteAuthNotification(preferShizuku = false)
+        return if (opened) {
+            true to "已在被控设备拉起无障碍授权页（若在后台请点击顶部通知一键直达）"
+        } else {
+            true to "已在被控设备推送授权通知，请点击通知一键开启远程操控"
+        }
+    }
+
+    private fun postRemoteAuthNotification(preferShizuku: Boolean) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelId = "folio_remote_auth"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    channelId,
+                    "远程操控授权快捷提醒",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "远程设备请求操控本机时一键直达授权界面"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val primaryIntent = if (preferShizuku) {
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            } else {
+                remoteControl.buildAccessibilitySettingsIntent(context)
+            }
+            val primaryPi = PendingIntent.getActivity(context, 4101, primaryIntent, flags)
+            val appInfoPi = PendingIntent.getActivity(
+                context,
+                4102,
+                remoteControl.buildAppDetailsSettingsIntent(context),
+                flags
+            )
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_menu_manage)
+                .setContentTitle("远程设备请求操控本机")
+                .setContentText(
+                    if (preferShizuku) "点击一键授权 Shizuku 毫秒级远程触控"
+                    else "点击一键直达「Folio 局域网远程操控」无障碍开关"
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(primaryPi)
+                .addAction(0, "无障碍授权", primaryPi)
+                .addAction(0, "解锁受限设置", appInfoPi)
+                .build()
+            nm.notify(4109, notif)
+        }
+    }
 
     fun startScreenMirror(resultCode: Int, data: Intent) {
         ScreenCaptureService.startProjection(context, resultCode, data)

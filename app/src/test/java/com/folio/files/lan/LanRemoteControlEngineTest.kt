@@ -302,4 +302,49 @@ class LanRemoteControlEngineTest {
             mirror.stop()
         }
     }
+
+    @Test
+    fun requestControlAuthEndpointInvokesTriggerAndRespectsReadOnly() {
+        val dir = java.nio.file.Files.createTempDirectory("lan_auth_trigger").toFile()
+        val mirror = LanScreenMirrorEngine()
+        val rc = LanRemoteControlEngine(displayDimensionsProvider = { 1080 to 2400 })
+        var triggeredCount = 0
+        val server = LanWebServer(
+            deviceName = "TestPhone",
+            webHtmlProvider = { "<html></html>".toByteArray() },
+            allowedTrashRootsProvider = { listOf(dir.absolutePath) },
+            screenMirror = mirror,
+            remoteControl = rc,
+            onRequestRemoteControlAuth = {
+                triggeredCount++
+                true to "ok-opened"
+            }
+        )
+        try {
+            val st = server.start(dir.absolutePath, "Root", pinEnabled = false, readOnly = false).getOrThrow()
+
+            // Normal mode -> triggers 1-tap auth callback and returns 200
+            val conn1 = (java.net.URL("http://127.0.0.1:${st.port}/api/screen/request-control-auth").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            assertEquals(200, conn1.responseCode)
+            assertEquals(1, triggeredCount)
+            conn1.disconnect()
+
+            // Read-only mode -> refuses with 403 and does not trigger
+            server.updateSettings(readOnly = true)
+            val conn2 = (java.net.URL("http://127.0.0.1:${st.port}/api/screen/request-control-auth").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+            }
+            assertEquals(403, conn2.responseCode)
+            assertEquals(1, triggeredCount)
+            conn2.disconnect()
+        } finally {
+            server.stop()
+            mirror.stop()
+            dir.deleteRecursively()
+        }
+    }
 }
