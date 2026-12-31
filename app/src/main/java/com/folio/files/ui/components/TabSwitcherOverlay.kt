@@ -38,12 +38,14 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
@@ -92,6 +94,7 @@ fun TabSwitcherOverlay(
     onCloseOtherTabs: (String) -> Unit,
     onDuplicateTab: (String) -> Unit,
     onOpenNewTabAt: (String?) -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     AnimatedVisibility(
@@ -230,6 +233,30 @@ fun TabSwitcherOverlay(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textMuted
                             )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.success.copy(alpha = 0.14f))
+                                    .border(0.6.dp, palette.success.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenQrScanner)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = palette.success,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "扫码连设备",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.success,
+                                    maxLines = 1
+                                )
+                            }
                             quickTargets.forEach { (label, path) ->
                                 Row(
                                     modifier = Modifier
@@ -307,13 +334,20 @@ private fun BrowserTabPageCard(
 ) {
     val palette = FolioThemeTokens.palette
     val cardShape = RoundedCornerShape(16.dp)
-    val shortPath = formatTabShortPath(tab.currentPath, primaryRoot)
+    val isRemote = tab.isRemoteWebTab
+    val shortPath = if (isRemote) {
+        tab.remoteHostLabel ?: tab.remoteUrl.orEmpty()
+    } else {
+        formatTabShortPath(tab.currentPath, primaryRoot)
+    }
     val headerIcon = when {
+        isRemote -> Icons.Rounded.Devices
         tab.currentPath == primaryRoot -> Icons.Rounded.Smartphone
         tab.currentPath.contains("/Android/data") || tab.currentPath.contains("/Android/obb") -> Icons.Rounded.Android
         !tab.currentPath.startsWith(primaryRoot) -> Icons.Rounded.SdStorage
         else -> Icons.Rounded.Folder
     }
+    val accentForCard = if (isRemote) palette.success else palette.accent
 
     Column(
         modifier = Modifier
@@ -322,8 +356,8 @@ private fun BrowserTabPageCard(
             .clip(cardShape)
             .background(palette.surfaceElevated)
             .border(
-                width = if (isActive) 2.dp else 0.8.dp,
-                color = if (isActive) palette.accent else palette.hairline,
+                width = if (isActive) 2.dp else if (isRemote) 1.dp else 0.8.dp,
+                color = if (isActive) accentForCard else if (isRemote) palette.success.copy(alpha = 0.4f) else palette.hairline,
                 shape = cardShape
             )
             .combinedClickable(
@@ -335,14 +369,20 @@ private fun BrowserTabPageCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (isActive) palette.accentSoft.copy(alpha = 0.72f) else palette.surfaceSubtle)
+                .background(
+                    when {
+                        isRemote -> palette.success.copy(alpha = if (isActive) 0.18f else 0.1f)
+                        isActive -> palette.accentSoft.copy(alpha = 0.72f)
+                        else -> palette.surfaceSubtle
+                    }
+                )
                 .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = headerIcon,
                 contentDescription = null,
-                tint = if (isActive) palette.accent else Color(0xFFF59E0B),
+                tint = if (isRemote) palette.success else if (isActive) palette.accent else Color(0xFFF59E0B),
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(6.dp))
@@ -350,7 +390,7 @@ private fun BrowserTabPageCard(
                 text = tab.title,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isActive) palette.accent else palette.textPrimary,
+                color = if (isActive) accentForCard else palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -359,7 +399,7 @@ private fun BrowserTabPageCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
-                        .background(palette.accent)
+                        .background(accentForCard)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text("当前", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -402,22 +442,66 @@ private fun BrowserTabPageCard(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = "${tab.itemCount} 项",
+                text = if (isRemote) {
+                    if (tab.isRemoteScreenActive) "控屏中" else "远程页"
+                } else {
+                    "${tab.itemCount} 项"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.sp,
-                color = palette.textMuted
+                fontWeight = if (isRemote) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isRemote) palette.success else palette.textMuted
             )
         }
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-        // Miniature Live Page Preview Body (real folder items)
+        // Miniature Live Page Preview Body (real folder items or remote device card)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(palette.canvas.copy(alpha = 0.45f))
         ) {
-            if (tab.previewRows.isEmpty()) {
+            if (isRemote) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.success.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = palette.success,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (tab.isRemoteScreenActive) "实时屏幕操控保活中" else "局域网互传控制台",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (tab.isRemoteScreenActive) palette.success else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "点击无缝切回 · 不断连",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        color = palette.textMuted
+                    )
+                }
+            } else if (tab.previewRows.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,

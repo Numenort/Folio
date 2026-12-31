@@ -524,6 +524,7 @@
     position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
     display: flex; align-items: center; justify-content: center;
     padding: 10px;
+    touch-action: none; -webkit-touch-callout: none; user-select: none;
     background: radial-gradient(circle at center, #141c2b 0%, #070a10 100%);
   }
   /* Classic Android 3-button navigation bar directly underneath the phone screen (zero overlap!) */
@@ -611,6 +612,22 @@
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
   @media (max-width: 740px) {
+    .screen-modal {
+      width: 100vw; height: 100%; max-height: 100%;
+      border-radius: 0; border: none;
+    }
+    .screen-hdr {
+      padding: 6px 10px; flex-wrap: nowrap; overflow-x: auto; gap: 6px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .screen-hdr > * { flex-shrink: 0; }
+    .screen-hud-bar {
+      padding: 4px 10px; flex-wrap: nowrap; overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .screen-stage { padding: 6px; }
+    .screen-nav-bar { height: 46px; padding: 4px 10px; gap: 8px; }
+    .nav3-btn { min-width: 0; flex: 1; max-width: 120px; padding: 0 10px; }
     .screen-body { flex-direction: column; }
     .screen-ctrl-dock {
       width: 100%; flex-direction: row; justify-content: flex-start;
@@ -619,6 +636,7 @@
     }
     .dock-btn { width: auto; min-width: 54px; padding: 5px 8px; flex-shrink: 0; }
     .dock-sep { width: 1px; height: 26px; margin: 0 2px; flex-shrink: 0; }
+    .screen-footer { display: none; }
   }
 
   @media (max-width: 720px) {
@@ -2623,12 +2641,17 @@
     el.addEventListener('contextmenu', e => {
       if (sm.controlUiEnabled && sm.lastIsSharing) {
         e.preventDefault();
-        enqueueRemoteCommand({ type: 'key', action: 'back' }, true);
-        spawnTouchRipple(e.clientX, e.clientY);
+        // Only desktop mouse right-click triggers Back; Android touchscreen long-press should pass through as long-press!
+        if (sm.lastPointerType !== 'touch') {
+          enqueueRemoteCommand({ type: 'key', action: 'back' }, true);
+          spawnTouchRipple(e.clientX, e.clientY);
+        }
       }
     });
 
     el.addEventListener('pointerdown', e => {
+      sm.lastPointerType = e.pointerType || 'mouse';
+      if (e.isPrimary === false) return;
       if (e.button === 1 && sm.controlUiEnabled && sm.lastIsSharing) {
         e.preventDefault();
         enqueueRemoteCommand({ type: 'key', action: 'home' }, true);
@@ -2744,7 +2767,14 @@
   bindInteractiveScreenEl($('screenStreamVideo'));
   bindInteractiveScreenEl($('screenStreamImg'));
   $('screenStreamVideo').addEventListener('loadedmetadata', fitScreenMedia);
+  $('screenStreamVideo').addEventListener('loadeddata', fitScreenMedia);
+  $('screenStreamVideo').addEventListener('playing', fitScreenMedia);
   $('screenStreamVideo').addEventListener('resize', fitScreenMedia);
+  $('screenStreamVideo').addEventListener('error', () => {
+    if (sm.open && !sm.paused && sm.lastIsSharing && sm.activeCodec === 'h264') {
+      scheduleH264Reconnect(260);
+    }
+  });
   $('screenStreamImg').addEventListener('load', fitScreenMedia);
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => { if (sm.open) fitScreenMedia(); }).observe($('screenStage'));
@@ -2759,6 +2789,10 @@
     if (sm.reconnectTimer) {
       clearTimeout(sm.reconnectTimer);
       sm.reconnectTimer = null;
+    }
+    if (sm.firstFrameTimer) {
+      clearTimeout(sm.firstFrameTimer);
+      sm.firstFrameTimer = null;
     }
     if (sm.abortCtrl) {
       try { sm.abortCtrl.abort(); } catch {}
@@ -2841,6 +2875,16 @@
     sm.objectUrl = url;
     video.src = url;
 
+    // Watchdog: if hardware decoder stalls black after a landscape <-> portrait flip, reconnect cleanly!
+    sm.firstFrameTimer = setTimeout(() => {
+      sm.firstFrameTimer = null;
+      if (sid === sm.sessionId && sm.open && !sm.paused && sm.lastIsSharing && sm.activeCodec === 'h264') {
+        if (video.videoWidth === 0 || video.readyState < 2) {
+          scheduleH264Reconnect(140);
+        }
+      }
+    }, 3200);
+
     ms.addEventListener('sourceopen', async () => {
       if (sid !== sm.sessionId) return;
       try {
@@ -2873,12 +2917,21 @@
 
         const chaseLiveEdge = () => {
           if (sid !== sm.sessionId || !video.buffered.length) return;
+          if (video.videoWidth > 0 && video.readyState >= 2 && sm.firstFrameTimer) {
+            clearTimeout(sm.firstFrameTimer);
+            sm.firstFrameTimer = null;
+            fitScreenMedia();
+          }
           const end = video.buffered.end(video.buffered.length - 1);
           if (video.paused && !sm.paused) {
             video.play().catch(() => {});
           }
           const lag = end - video.currentTime;
           sm.lastLagMs = Math.max(0, Math.round(lag * 1000));
+          // Wait for first frame decode before seeking so landscape -> portrait never freezes black on frame 0
+          if (video.readyState < 2 || end < 0.06) {
+            return;
+          }
           // Tight live-edge chase: locks glass-to-glass visual lag to ~35–55ms for sticky touch feedback!
           if (lag > 0.14 || lag < -0.1) {
             try { video.currentTime = Math.max(0, end - 0.02); } catch {}
@@ -3103,6 +3156,7 @@
     sm.streamGeneration = -1;
     $('btnSmPause').textContent = '暂停';
     $('screenMirrorModal').classList.add('show');
+    try { window.FolioBridge && window.FolioBridge.onScreenModalChanged(true); } catch {}
     connectControlWebSocket();
     pollScreenStats();
     if (sm.pollTimer) clearInterval(sm.pollTimer);
@@ -3114,6 +3168,7 @@
     closeControlWebSocket();
     stopActiveScreenStream();
     $('screenMirrorModal').classList.remove('show');
+    try { window.FolioBridge && window.FolioBridge.onScreenModalChanged(false); } catch {}
     if (sm.pollTimer) { clearInterval(sm.pollTimer); sm.pollTimer = null; }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -3195,12 +3250,18 @@
         c.width = video.videoWidth;
         c.height = video.videoHeight;
         c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        const fileName = `Folio_Screen_${Date.now()}.png`;
+        if (window.FolioBridge && typeof window.FolioBridge.saveBase64File === 'function') {
+          window.FolioBridge.saveBase64File(fileName, 'image/png', c.toDataURL('image/png'));
+          toast(`正在保存原画无损截屏 (${c.width}×${c.height} PNG)`);
+          return;
+        }
         c.toBlob(blob => {
           if (!blob) return;
           const u = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = u;
-          a.download = `Folio_Screen_${Date.now()}.png`;
+          a.download = fileName;
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -3225,6 +3286,19 @@
     } else {
       document.exitFullscreen?.().catch(() => {});
     }
+  };
+  // Native Android Folio WebView Back button hook: close open modals cleanly before switching tabs
+  window.__folioHandleBack = () => {
+    if (sm.open) { closeScreenMirrorModal(); return true; }
+    const lb = $('lightbox');
+    if (lb && lb.classList.contains('show')) { lb.classList.remove('show'); return true; }
+    const ed = $('editorModal');
+    if (ed && ed.classList.contains('show')) { ed.classList.remove('show'); return true; }
+    const mv = $('mediaModal');
+    if (mv && mv.classList.contains('show')) { mv.classList.remove('show'); return true; }
+    const dr = $('infoDrawer');
+    if (dr && dr.classList.contains('open')) { dr.classList.remove('open'); return true; }
+    return false;
   };
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape' && sm.open) {

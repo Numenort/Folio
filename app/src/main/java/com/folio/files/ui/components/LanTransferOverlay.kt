@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
@@ -114,6 +115,7 @@ fun LanTransferOverlay(
     onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?, bitrateMbps: Int?, codecId: String?) -> Unit = { _, _, _, _, _ -> },
     onToggleRemoteControl: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
     onCopiedToast: (String) -> Unit
 ) {
     if (!visible) return
@@ -154,12 +156,12 @@ fun LanTransferOverlay(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "局域网快传（Mac / Windows）",
+                    text = "局域网快传与互连",
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.textPrimary
                 )
                 Text(
-                    text = "Web 浏览器直连 + 原生 WebDAV 挂载磁盘，零客户端",
+                    text = "手机 ↔ 电脑 / 安卓设备互传文件、实时投屏与远程控屏",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textMuted
                 )
@@ -224,6 +226,61 @@ fun LanTransferOverlay(
                         text = serverState.autoStoppedMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.accent
+                    )
+                }
+            }
+
+            // Scan-to-Connect Peer Android Device Card (works independently of local server!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.success.copy(alpha = 0.10f))
+                    .border(0.8.dp, palette.success.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenQrScanner)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.success.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = palette.success,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "扫码连接另一台安卓设备",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "扫码即新增远程标签页，支持双向互传与操控对方屏幕，随时切回主页",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.success)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "扫一扫",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
                 }
             }

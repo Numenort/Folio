@@ -46,6 +46,7 @@ import com.folio.files.engine.ZipArchiveEngine
 import com.folio.files.engine.ZipEncryptionMode
 import com.folio.files.engine.ZipVirtualItem
 import com.folio.files.lan.LanServerState
+import com.folio.files.lan.ParsedLanTarget
 import com.folio.files.lan.RemoteControlBackend
 import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.model.BreadcrumbSegment
@@ -235,6 +236,7 @@ data class FileBrowserUiState(
     val trashSummary: TrashSummary = TrashSummary(),
     val isLoadingTrash: Boolean = false,
     val showLanTransferOverlay: Boolean = false,
+    val showQrScannerOverlay: Boolean = false,
     val lanServerState: LanServerState = LanServerState(),
     val screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
     val remoteControlEnabled: Boolean = true,
@@ -547,24 +549,41 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        val currentTab = state.activeTab ?: return
-        val newBackStack = if (recordHistory && currentTab.currentPath != target) {
-            (currentTab.backStack + currentTab.currentPath).takeLast(30)
+        val activeTab = state.activeTab ?: return
+        // Never overwrite an open remote LAN tab when navigating to a local folder from the sidebar!
+        val targetLocalTab = if (activeTab.isRemoteWebTab) {
+            state.tabs.firstOrNull { !it.isRemoteWebTab } ?: BrowserTab(
+                id = UUID.randomUUID().toString(),
+                currentPath = target,
+                title = PathRouter.displayNameOf(target, volumes)
+            )
         } else {
-            currentTab.backStack
+            activeTab
         }
-        val updatedTab = currentTab.copy(
+        val newBackStack = if (recordHistory && !activeTab.isRemoteWebTab && targetLocalTab.currentPath != target) {
+            (targetLocalTab.backStack + targetLocalTab.currentPath).takeLast(30)
+        } else {
+            targetLocalTab.backStack
+        }
+        val updatedTab = targetLocalTab.copy(
             currentPath = target,
             title = PathRouter.displayNameOf(target, volumes),
             backStack = newBackStack
         )
+        val hasTargetTab = state.tabs.any { it.id == updatedTab.id }
+        val updatedTabs = if (hasTargetTab) {
+            state.tabs.map { if (it.id == updatedTab.id) updatedTab else it }
+        } else {
+            listOf(updatedTab) + state.tabs
+        }
 
         if (!preserveLocate) {
             highlightClearJob?.cancel()
         }
         _uiState.update {
             it.copy(
-                tabs = it.tabs.map { t -> if (t.id == updatedTab.id) updatedTab else t },
+                tabs = updatedTabs,
+                activeTabId = updatedTab.id,
                 currentPath = target,
                 breadcrumbs = PathRouter.buildBreadcrumbs(target, volumes),
                 selectedPaths = emptySet(),
@@ -573,6 +592,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isRecentsMode = false,
                 isTrashMode = false,
                 isVaultMode = false,
+                isSplitPaneMode = false,
                 activeTagView = null,
                 isSearchActive = false,
                 searchQuery = "",
@@ -585,7 +605,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 searchScannedDirs = 0,
                 searchResultTruncated = false,
                 highlightedPath = if (preserveLocate) it.highlightedPath else null,
-                pendingScrollToPath = if (preserveLocate) it.pendingScrollToPath else null
+                pendingScrollToPath = if (preserveLocate) it.pendingScrollToPath else null,
+                statusNotice = null
             )
         }
         deepSearchJob?.cancel()
@@ -610,6 +631,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun handleBackPress(): Boolean {
         val state = _uiState.value
+        if (state.showQrScannerOverlay) {
+            closeQrScanner()
+            return true
+        }
         if (state.appUpdateState.isVisible) {
             closeAppUpdateOverlay()
             return true
@@ -733,6 +758,95 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openQrScanner() {
+        _uiState.update {
+            it.copy(
+                showQrScannerOverlay = true,
+                isTabSwitcherVisible = false
+            )
+        }
+    }
+
+    fun closeQrScanner() {
+        _uiState.update { it.copy(showQrScannerOverlay = false) }
+    }
+
+    /**
+     * Opens a scanned/entered remote Android or PC LAN console in a dedicated keep-alive BrowserTab,
+     * keeping all local Home tabs untouched and switchable at any time (even during live screen control!).
+     */
+    fun openRemoteLanTab(target: ParsedLanTarget) {
+        val state = _uiState.value
+        if (state.tabs.size >= MAX_BROWSER_TABS) {
+            _uiState.update { it.copy(showQrScannerOverlay = false) }
+            emitToast("最多同时打开 $MAX_BROWSER_TABS 个页面，请先关闭其他页面")
+            return
+        }
+        val primaryRoot = state.volumes.firstOrNull { it.isPrimary }?.rootPath ?: PathRouter.DEFAULT_PRIMARY_ROOT
+        val newTab = BrowserTab(
+            id = UUID.randomUUID().toString(),
+            currentPath = primaryRoot,
+            title = target.title,
+            remoteUrl = target.url,
+            remoteHostLabel = target.hostPort,
+            isRemoteScreenActive = false
+        )
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + newTab,
+                activeTabId = newTab.id,
+                showQrScannerOverlay = false,
+                showLanTransferOverlay = false,
+                isTabSwitcherVisible = false,
+                selectedPaths = emptySet(),
+                selectionAnchorPath = null,
+                isRangePickMode = false,
+                isSearchActive = false,
+                searchQuery = "",
+                isDeepSearch = false,
+                isUsageChartMode = false,
+                isRecentsMode = false,
+                isTrashMode = false,
+                isVaultMode = false,
+                isSplitPaneMode = false,
+                activeTagView = null
+            )
+        }
+        emitToast("已在新标签页连接 ${target.hostPort}")
+    }
+
+    fun switchToLocalHomeTab() {
+        val state = _uiState.value
+        val localTab = state.tabs.firstOrNull { !it.isRemoteWebTab }
+        if (localTab != null) {
+            switchTab(localTab.id)
+        } else {
+            val primaryRoot = state.volumes.firstOrNull { it.isPrimary }?.rootPath ?: PathRouter.DEFAULT_PRIMARY_ROOT
+            openNewTab(primaryRoot)
+        }
+    }
+
+    fun setRemoteTabScreenActive(tabId: String, active: Boolean) {
+        _uiState.update { cur ->
+            cur.copy(
+                tabs = cur.tabs.map { t ->
+                    if (t.id == tabId && t.isRemoteScreenActive != active) {
+                        t.copy(isRemoteScreenActive = active)
+                    } else t
+                }
+            )
+        }
+    }
+
+    fun onRemoteDownloadSaved(destDirPath: String, message: String) {
+        engine.invalidateCache(destDirPath)
+        val cur = _uiState.value
+        if (PathRouter.normalize(cur.currentPath) == PathRouter.normalize(destDirPath) && cur.activeTab?.isRemoteWebTab != true) {
+            refreshCurrentDirectory(forceReload = true)
+        }
+        emitToast(message)
+    }
+
     fun setTabSwitcherVisible(visible: Boolean) {
         _uiState.update { it.copy(isTabSwitcherVisible = visible) }
     }
@@ -789,6 +903,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val source = state.tabs.firstOrNull { it.id == tabId } ?: state.activeTab ?: return
         val copyTab = source.copy(
             id = UUID.randomUUID().toString(),
+            isRemoteScreenActive = false,
             lastVisitedMs = System.currentTimeMillis()
         )
         _uiState.update {
@@ -810,7 +925,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 activeTagView = null
             )
         }
-        refreshCurrentDirectory(forceReload = false)
+        if (!copyTab.isRemoteWebTab) {
+            refreshCurrentDirectory(forceReload = false)
+        }
         emitToast("已在新页面打开「${copyTab.title}」")
     }
 
@@ -824,8 +941,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 tabs = it.tabs.map { t -> if (t.id == tabId) t.copy(lastVisitedMs = now) else t },
                 activeTabId = targetTab.id,
                 isTabSwitcherVisible = false,
-                currentPath = targetTab.currentPath,
-                breadcrumbs = PathRouter.buildBreadcrumbs(targetTab.currentPath, it.volumes),
+                currentPath = if (targetTab.isRemoteWebTab) it.currentPath else targetTab.currentPath,
+                breadcrumbs = if (targetTab.isRemoteWebTab) it.breadcrumbs else PathRouter.buildBreadcrumbs(targetTab.currentPath, it.volumes),
                 selectedPaths = emptySet(),
                 selectionAnchorPath = null,
                 isRangePickMode = false,
@@ -840,7 +957,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 activeTagView = null
             )
         }
-        if (!sameTab || state.isUsageChartMode || state.isRecentsMode || state.isTrashMode || state.isVaultMode || state.activeTagView != null) {
+        if (!targetTab.isRemoteWebTab &&
+            (!sameTab || state.isUsageChartMode || state.isRecentsMode || state.isTrashMode || state.isVaultMode || state.activeTagView != null)
+        ) {
             refreshCurrentDirectory(forceReload = false)
         }
     }
@@ -861,12 +980,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 tabs = remaining,
                 activeTabId = nextActive.id,
-                currentPath = nextActive.currentPath,
-                breadcrumbs = PathRouter.buildBreadcrumbs(nextActive.currentPath, it.volumes),
+                currentPath = if (nextActive.isRemoteWebTab) it.currentPath else nextActive.currentPath,
+                breadcrumbs = if (nextActive.isRemoteWebTab) it.breadcrumbs else PathRouter.buildBreadcrumbs(nextActive.currentPath, it.volumes),
                 selectedPaths = emptySet()
             )
         }
-        if (wasActive) {
+        if (wasActive && !nextActive.isRemoteWebTab) {
             refreshCurrentDirectory(forceReload = false)
         }
     }

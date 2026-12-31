@@ -2202,6 +2202,9 @@ class LanWebServer(
                     else -> "WebDAV 客户端"
                 }
             }
+            if (u.contains("folioandroidclient")) {
+                return "Android · Folio"
+            }
             val os = when {
                 u.contains("macintosh") || u.contains("mac os x") -> "macOS"
                 u.contains("windows") -> "Windows"

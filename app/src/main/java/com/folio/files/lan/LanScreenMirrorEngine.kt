@@ -153,10 +153,13 @@ class LanScreenMirrorEngine {
     // Hardware H.264 ring buffer state (single encode shared across unlimited browser viewers!)
     @Volatile
     private var latestH264Header: H264InitHeader? = null
+    @Volatile
+    private var latestH264KeyFrame: EncodedH264Chunk? = null
     private val h264Lock = Object()
     private val h264Ring = ArrayDeque<EncodedH264Chunk>(96)
 
     private val surfaceLock = Any()
+    private val orientationCheckRunnable = Runnable { checkOrientationResize() }
 
     // Rolling 1-second telemetry counters
     private val windowFrames = AtomicInteger(0)
@@ -278,7 +281,7 @@ class LanScreenMirrorEngine {
             )
         }
 
-        // Watch orientation changes so landscape videos / games auto-resize immediately
+        // Watch orientation changes (debounced 240ms so video fullscreen exit animations settle cleanly)
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         displayManager = dm
         val listener = object : DisplayManager.DisplayListener {
@@ -286,7 +289,8 @@ class LanScreenMirrorEngine {
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId == Display.DEFAULT_DISPLAY && sharing.get()) {
-                    handler.post { checkOrientationResize() }
+                    handler.removeCallbacks(orientationCheckRunnable)
+                    handler.postDelayed(orientationCheckRunnable, 240L)
                 }
             }
         }
@@ -443,6 +447,12 @@ class LanScreenMirrorEngine {
                                 return c
                             }
                         }
+                        // Static screen after orientation switch: serve cached IDR keyframe immediately (0ms!)
+                        // even if 90+ repeated P-frames evicted the original IDR from h264Ring.
+                        val cachedKf = latestH264KeyFrame
+                        if (requireKeyFrame && lastSeq < 0L && cachedKf != null && cachedKf.generation == expectedGeneration) {
+                            return cachedKf
+                        }
                         if (viewerLaggedOut) {
                             requestKeyFrame()
                         }
@@ -521,14 +531,17 @@ class LanScreenMirrorEngine {
         synchronized(h264Lock) {
             h264Ring.clear()
             latestH264Header = null
+            latestH264KeyFrame = null
             h264Lock.notifyAll()
         }
 
+        controlHandler?.removeCallbacks(orientationCheckRunnable)
         displayListener?.let { l -> runCatching { displayManager?.unregisterDisplayListener(l) } }
         displayListener = null
         displayManager = null
 
         synchronized(surfaceLock) {
+            runCatching { virtualDisplay?.surface = null }
             stopH264PipelineLocked()
             stopMjpegPipelineLocked()
             runCatching { virtualDisplay?.release() }
@@ -590,6 +603,7 @@ class LanScreenMirrorEngine {
         synchronized(h264Lock) {
             h264Ring.clear()
             latestH264Header = null
+            latestH264KeyFrame = null
             h264Lock.notifyAll()
         }
 
@@ -750,6 +764,9 @@ class LanScreenMirrorEngine {
                                     )
                                     synchronized(h264Lock) {
                                         if (generationCounter.get() == generation) {
+                                            if (chunk.isKeyFrame) {
+                                                latestH264KeyFrame = chunk
+                                            }
                                             h264Ring.addLast(chunk)
                                             while (h264Ring.size > 90) h264Ring.removeFirst()
                                             h264Lock.notifyAll()
@@ -927,24 +944,92 @@ class LanScreenMirrorEngine {
         realDisplayW = rawW
         realDisplayH = rawH
         val (capW, capH) = computeCaptureDimensions(rawW, rawH, resolutionPreset)
+        var activeGen = 0
         synchronized(surfaceLock) {
             val vd = virtualDisplay ?: return
             if (!sharing.get()) return
-            // Wake existing viewers immediately before swapping surface so they reconnect cleanly
-            generationCounter.incrementAndGet()
-            synchronized(h264Lock) { h264Lock.notifyAll() }
+
+            // 1. Detach old Surface from VirtualDisplay BEFORE stopping/releasing old MediaCodec
+            //    so SurfaceFlinger never writes into a dead BufferQueue after landscape -> portrait!
+            runCatching { vd.surface = null }
+            synchronized(h264Lock) {
+                h264Ring.clear()
+                latestH264Header = null
+                latestH264KeyFrame = null
+                h264Lock.notifyAll()
+            }
             synchronized(frameLock) { frameLock.notifyAll() }
 
+            // 2. Stop old pipeline cleanly, resize VirtualDisplay, then create & attach fresh Surface
+            stopH264PipelineLocked()
+            stopMjpegPipelineLocked()
+            runCatching { vd.resize(capW, capH, dpi) }
+
             val newSurface = startActivePipelineLocked(capW, capH, handler)
+            activeGen = generationCounter.get()
             currentCaptureW = capW
             currentCaptureH = capH
             currentDpi = dpi
-            runCatching {
-                vd.resize(capW, capH, dpi)
-                vd.surface = newSurface
-            }
+            runCatching { vd.surface = newSurface }
         }
-        _stats.update { it.copy(width = capW, height = capH, streamGeneration = generationCounter.get()) }
+        _stats.update { it.copy(width = capW, height = capH, streamGeneration = activeGen) }
+
+        // 3. Watchdog for OEM SurfaceFlinger stalls after fullscreen video exit:
+        //    if 0 H.264 keyframes arrive within 1100ms, bounce VirtualDisplay surface or recreate it.
+        if (codecMode == ScreenStreamCodecMode.H264 && activeGen > 0) {
+            schedulePostReconfigureWatchdog(activeGen, capW, capH, dpi, attempt = 1)
+        }
+    }
+
+    private fun schedulePostReconfigureWatchdog(gen: Int, capW: Int, capH: Int, dpi: Int, attempt: Int) {
+        val handler = controlHandler ?: return
+        handler.postDelayed(
+            {
+                if (!sharing.get() || codecMode != ScreenStreamCodecMode.H264 || generationCounter.get() != gen) {
+                    return@postDelayed
+                }
+                if (latestH264KeyFrame?.generation == gen) return@postDelayed
+
+                if (attempt == 1) {
+                    // First recovery: re-attach Surface & nudge IDR keyframe
+                    synchronized(surfaceLock) {
+                        val vd = virtualDisplay ?: return@postDelayed
+                        val surf = h264InputSurface ?: return@postDelayed
+                        if (generationCounter.get() != gen) return@postDelayed
+                        runCatching {
+                            vd.surface = null
+                            vd.resize(capW, capH, dpi)
+                            vd.surface = surf
+                        }
+                    }
+                    requestKeyFrame()
+                    schedulePostReconfigureWatchdog(gen, capW, capH, dpi, attempt = 2)
+                } else if (attempt == 2) {
+                    // Second recovery: recreate VirtualDisplay from live MediaProjection cleanly
+                    synchronized(surfaceLock) {
+                        val proj = mediaProjection ?: return@postDelayed
+                        val surf = h264InputSurface ?: return@postDelayed
+                        if (!sharing.get() || generationCounter.get() != gen) return@postDelayed
+                        runCatching {
+                            virtualDisplay?.surface = null
+                            virtualDisplay?.release()
+                            virtualDisplay = proj.createVirtualDisplay(
+                                "FolioLanScreen",
+                                capW,
+                                capH,
+                                dpi,
+                                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                                surf,
+                                null,
+                                handler
+                            )
+                        }
+                    }
+                    requestKeyFrame()
+                }
+            },
+            1100L
+        )
     }
 
     private fun maybeFlushTelemetryWindow(
@@ -989,20 +1074,57 @@ class LanScreenMirrorEngine {
     }
 
     private fun queryDisplayMetrics(context: Context): Triple<Int, Int, Int> {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dpi = context.resources.displayMetrics.densityDpi.coerceIn(160, 640)
+        // Prefer DisplayManager DEFAULT_DISPLAY mode + live rotation so OEM Application-context
+        // WindowMetrics never return stale portrait/landscape bounds during video rotation!
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display != null) {
+            val mode = runCatching { display.mode }.getOrNull()
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                val (w, h) = resolveRotatedDisplayDimensions(
+                    naturalWidth = mode.physicalWidth,
+                    naturalHeight = mode.physicalHeight,
+                    rotation = display.rotation
+                )
+                return Triple(w.coerceAtLeast(360), h.coerceAtLeast(360), dpi)
+            }
+            val realDm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(realDm)
+            if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
+                return Triple(realDm.widthPixels.coerceAtLeast(360), realDm.heightPixels.coerceAtLeast(360), dpi)
+            }
+        }
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.currentWindowMetrics.bounds
+            val b = wm.maximumWindowMetrics.bounds
             Triple(b.width().coerceAtLeast(360), b.height().coerceAtLeast(360), dpi)
         } else {
-            val dm = DisplayMetrics()
+            val fallbackDm = DisplayMetrics()
             @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            Triple(dm.widthPixels.coerceAtLeast(360), dm.heightPixels.coerceAtLeast(360), dpi)
+            wm.defaultDisplay.getRealMetrics(fallbackDm)
+            Triple(fallbackDm.widthPixels.coerceAtLeast(360), fallbackDm.heightPixels.coerceAtLeast(360), dpi)
         }
     }
 
     companion object {
+        /**
+         * Resolves live screen width/height from physical panel natural dimensions (`ROTATION_0`)
+         * and current display rotation (`Surface.ROTATION_0 / 90 / 180 / 270`).
+         */
+        fun resolveRotatedDisplayDimensions(
+            naturalWidth: Int,
+            naturalHeight: Int,
+            rotation: Int
+        ): Pair<Int, Int> {
+            val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+            return if (sideways) {
+                naturalHeight to naturalWidth
+            } else {
+                naturalWidth to naturalHeight
+            }
+        }
         /**
          * Pure-JVM testable dimension calculator aligned to multiples of 16 pixels (required by
          * Qualcomm / MediaTek / Kirin hardware H.264 macroblock encoders) without upscaling.

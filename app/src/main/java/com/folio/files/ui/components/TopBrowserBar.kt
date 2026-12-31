@@ -34,7 +34,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -103,8 +106,14 @@ fun TopBrowserBar(
     isLanServerRunning: Boolean = false,
     hasAppUpdate: Boolean = false,
     isPermanentSidebarShown: Boolean = false,
+    activeRemoteTab: BrowserTab? = null,
+    hasAnyRemoteTab: Boolean = false,
     onOpenDrawer: () -> Unit,
     onOpenLanTransfer: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onSwitchToLocalHome: () -> Unit = {},
+    onReloadRemoteTab: () -> Unit = {},
+    onCloseRemoteTab: () -> Unit = {},
     onToggleSplitPane: () -> Unit = {},
     onBreadcrumbClick: (String) -> Unit,
     onBreadcrumbLongClick: () -> Unit,
@@ -144,7 +153,145 @@ fun TopBrowserBar(
                 .fillMaxWidth()
                 .statusBarsPadding()
         ) {
-        if (isSearchActive) {
+        if (activeRemoteTab != null) {
+            // Sleek Remote LAN Web Tab Bar — stays docked above the WebView (even during screen control!)
+            // so switching back to local Home or any other tab is ALWAYS 1 tap away.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = if (adaptive.usePermanentSidebar) Icons.AutoMirrored.Rounded.ViewSidebar else Icons.Rounded.Menu,
+                        contentDescription = if (adaptive.usePermanentSidebar) "切换左侧边栏" else "打开侧边栏",
+                        tint = if (adaptive.usePermanentSidebar && isPermanentSidebarShown) palette.accent else palette.textPrimary
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(palette.success)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = activeRemoteTab.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (activeRemoteTab.isRemoteScreenActive) {
+                            "实时控屏中 · 可随时切换标签页"
+                        } else {
+                            activeRemoteTab.remoteHostLabel ?: "局域网远程设备"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeRemoteTab.isRemoteScreenActive) palette.success else palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // 1-tap instant switch back to local Home tab without closing the remote connection!
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.accentSoft)
+                        .clickable(onClick = onSwitchToLocalHome)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "切回主页",
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "主页",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent
+                    )
+                }
+
+                Spacer(Modifier.width(2.dp))
+
+                // Tab count badge (always accessible even while controlling screen!)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .combinedClickable(
+                            onClick = onToggleTabStrip,
+                            onLongClick = onLongClickTabBadge
+                        )
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .border(
+                                width = 1.6.dp,
+                                color = palette.success,
+                                shape = RoundedCornerShape(6.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${tabs.size}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.success
+                        )
+                    }
+                }
+
+                IconButton(onClick = onReloadRemoteTab, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "刷新远程页面",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(onClick = onOpenQrScanner, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = "扫码连接新设备",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                if (tabs.size > 1) {
+                    IconButton(onClick = onCloseRemoteTab, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭远程标签页",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        } else if (isSearchActive) {
             SearchTopRow(
                 query = searchQuery,
                 scopeMode = searchScopeMode,
@@ -270,22 +417,33 @@ fun TopBrowserBar(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(21.dp)
-                            .border(
-                                width = 1.6.dp,
-                                color = if (tabs.size > 1 || showTabStrip) palette.accent else palette.textSecondary,
-                                shape = RoundedCornerShape(6.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${tabs.size}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (tabs.size > 1 || showTabStrip) palette.accent else palette.textSecondary
-                        )
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(21.dp)
+                                .border(
+                                    width = 1.6.dp,
+                                    color = if (tabs.size > 1 || showTabStrip) palette.accent else palette.textSecondary,
+                                    shape = RoundedCornerShape(6.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${tabs.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (tabs.size > 1 || showTabStrip) palette.accent else palette.textSecondary
+                            )
+                        }
+                        if (hasAnyRemoteTab) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.success)
+                            )
+                        }
                     }
                 }
 

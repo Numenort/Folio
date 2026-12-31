@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -103,6 +104,7 @@ fun SidebarDrawer(
     onOpenTrash: () -> Unit,
     onOpenVault: () -> Unit = {},
     onOpenLanTransfer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     onToggleSplitPane: () -> Unit = {},
     onOpenTag: (FinderTagColor) -> Unit = {},
     onOpenStorageAnalyzer: (String) -> Unit,
@@ -153,6 +155,7 @@ fun SidebarDrawer(
             onOpenTrash = onOpenTrash,
             onOpenVault = onOpenVault,
             onOpenLanTransfer = onOpenLanTransfer,
+            onOpenQrScanner = onOpenQrScanner,
             onToggleSplitPane = onToggleSplitPane,
             onOpenTag = onOpenTag,
             onOpenStorageAnalyzer = onOpenStorageAnalyzer,
@@ -200,6 +203,7 @@ fun PermanentTabletSidebar(
     onOpenTrash: () -> Unit,
     onOpenVault: () -> Unit = {},
     onOpenLanTransfer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     onToggleSplitPane: () -> Unit = {},
     onOpenTag: (FinderTagColor) -> Unit = {},
     onOpenStorageAnalyzer: (String) -> Unit,
@@ -254,6 +258,7 @@ fun PermanentTabletSidebar(
                 onOpenTrash = onOpenTrash,
                 onOpenVault = onOpenVault,
                 onOpenLanTransfer = onOpenLanTransfer,
+                onOpenQrScanner = onOpenQrScanner,
                 onToggleSplitPane = onToggleSplitPane,
                 onOpenTag = onOpenTag,
                 onOpenStorageAnalyzer = onOpenStorageAnalyzer,
@@ -300,6 +305,7 @@ private fun SidebarPanelBody(
     onOpenTrash: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenLanTransfer: () -> Unit,
+    onOpenQrScanner: () -> Unit,
     onToggleSplitPane: () -> Unit,
     onOpenTag: (FinderTagColor) -> Unit,
     onOpenStorageAnalyzer: (String) -> Unit,
@@ -411,10 +417,19 @@ private fun SidebarPanelBody(
                 icon = Icons.Rounded.Devices,
                 iconTint = if (isLanServerRunning) palette.success else Color(0xFF10B981),
                 label = "局域网快传",
-                badge = if (isLanServerRunning) "运行中" else "Mac/Win",
+                badge = if (isLanServerRunning) "运行中" else "互传/控屏",
                 badgeColor = if (isLanServerRunning) palette.success else Color(0xFF10B981),
                 selected = false,
                 onClick = onOpenLanTransfer
+            )
+            DrawerNavItem(
+                icon = Icons.Rounded.QrCodeScanner,
+                iconTint = Color(0xFF059669),
+                label = "扫码连设备",
+                badge = "新标签页",
+                badgeColor = Color(0xFF059669),
+                selected = false,
+                onClick = onOpenQrScanner
             )
             DrawerNavItem(
                 icon = Icons.Rounded.History,

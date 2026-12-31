@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.webkit.ValueCallback
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -80,8 +81,10 @@ import com.folio.files.ui.components.MediaOpenChoiceDialog
 import com.folio.files.ui.components.PathJumpDialog
 import com.folio.files.ui.components.PermanentTabletSidebar
 import com.folio.files.ui.components.PhotoExifBottomSheet
+import com.folio.files.ui.components.QrScannerOverlay
 import com.folio.files.ui.components.QuickLookOverlay
 import com.folio.files.ui.components.RecentsFilesView
+import com.folio.files.ui.components.RemoteWebTabHostLayer
 import com.folio.files.ui.components.SelectionActionDock
 import com.folio.files.ui.components.SidebarDrawer
 import com.folio.files.ui.components.SortAndViewBottomSheet
@@ -98,6 +101,7 @@ import com.folio.files.ui.components.TrashScreen
 import com.folio.files.ui.components.VaultScreen
 import com.folio.files.ui.components.VideoTrimSheet
 import com.folio.files.ui.components.ZipBrowserOverlay
+import com.folio.files.ui.components.rememberRemoteWebTabPool
 import com.folio.files.vault.VaultEntry
 import com.folio.files.ui.theme.FolioAdaptiveMetrics
 import com.folio.files.ui.theme.FolioTheme
@@ -143,6 +147,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
+    private val webFileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingWebFileCallback
+        pendingWebFileCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (result.resultCode != RESULT_OK || result.data == null) {
+            cb.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val data = result.data!!
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        }
+        if (uris.isEmpty()) {
+            data.data?.let { uris.add(it) }
+        }
+        cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+    }
+
     private var currentRefreshRateHz by mutableStateOf(60)
     private var maxRefreshRateHz by mutableStateOf(60)
 
@@ -183,7 +211,8 @@ class MainActivity : ComponentActivity() {
                             onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
                             onLaunchSafTreePicker = ::launchSafTreePicker,
                             onLaunchScreenCapture = ::launchScreenCapturePrompt,
-                            onLaunchFontFilePicker = ::launchFontFilePicker
+                            onLaunchFontFilePicker = ::launchFontFilePicker,
+                            onLaunchWebFileChooser = ::launchWebFileChooser
                         )
                     }
                 }
@@ -194,6 +223,8 @@ class MainActivity : ComponentActivity() {
     override fun onKeyShortcut(keyCode: Int, event: KeyEvent?): Boolean {
         val st = viewModel.uiState.value
         val modalBlocking = st.previewState !is PreviewModalState.None ||
+            st.showQrScannerOverlay ||
+            st.activeTab?.isRemoteWebTab == true ||
             st.appUpdateState.isVisible ||
             st.showLanTransferOverlay ||
             st.textDiffState != null
@@ -361,6 +392,17 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    private fun launchWebFileChooser(intent: Intent, callback: ValueCallback<Array<Uri>>) {
+        pendingWebFileCallback?.onReceiveValue(null)
+        pendingWebFileCallback = callback
+        runCatching {
+            webFileChooserLauncher.launch(intent)
+        }.onFailure {
+            pendingWebFileCallback = null
+            callback.onReceiveValue(null)
+        }
+    }
 }
 
 @Composable
@@ -371,7 +413,8 @@ private fun FolioBrowserScreen(
     onRequestAllFilesPermission: () -> Unit,
     onLaunchSafTreePicker: (String) -> Unit,
     onLaunchScreenCapture: () -> Unit,
-    onLaunchFontFilePicker: () -> Unit
+    onLaunchFontFilePicker: () -> Unit,
+    onLaunchWebFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val adaptive = LocalFolioAdaptiveMetrics.current
@@ -382,6 +425,23 @@ private fun FolioBrowserScreen(
 
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+
+    val remoteTabs = remember(state.tabs) { state.tabs.filter { it.isRemoteWebTab } }
+    val activeRemoteTab = state.activeTab?.takeIf {
+        it.isRemoteWebTab &&
+            !state.isUsageChartMode &&
+            !state.isRecentsMode &&
+            !state.isTrashMode &&
+            !state.isVaultMode &&
+            !state.isSplitPaneMode &&
+            state.activeTagView == null
+    }
+    val remoteWebPool = rememberRemoteWebTabPool(
+        onLaunchFileChooser = onLaunchWebFileChooser,
+        onScreenModalChanged = viewModel::setRemoteTabScreenActive,
+        onDownloadSaved = viewModel::onRemoteDownloadSaved,
+        onToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+    )
 
     var showSortSheet by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
@@ -443,6 +503,7 @@ private fun FolioBrowserScreen(
     }
 
     val canHandleBack = drawerState.isOpen ||
+        state.showQrScannerOverlay ||
         state.appUpdateState.isVisible ||
         state.previewState !is PreviewModalState.None ||
         state.isTabSwitcherVisible ||
@@ -451,6 +512,7 @@ private fun FolioBrowserScreen(
         state.showLanTransferOverlay ||
         state.zipBrowserState != null ||
         state.inspectorState != null ||
+        activeRemoteTab != null ||
         state.isSelectionMode ||
         state.isSearchActive ||
         state.activeTagView != null ||
@@ -463,10 +525,21 @@ private fun FolioBrowserScreen(
         state.breadcrumbs.size > 1
 
     BackHandler(enabled = canHandleBack) {
-        if (drawerState.isOpen) {
-            scope.launch { drawerState.close() }
-        } else {
-            viewModel.handleBackPress()
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            state.showQrScannerOverlay -> viewModel.closeQrScanner()
+            state.appUpdateState.isVisible ||
+                state.previewState !is PreviewModalState.None ||
+                state.isTabSwitcherVisible ||
+                state.textDiffState != null ||
+                state.folderDiffState != null ||
+                state.showLanTransferOverlay ||
+                state.zipBrowserState != null ||
+                state.inspectorState != null -> viewModel.handleBackPress()
+            activeRemoteTab != null -> remoteWebPool.handleBack(activeRemoteTab.id) {
+                viewModel.switchToLocalHomeTab()
+            }
+            else -> viewModel.handleBackPress()
         }
     }
 
@@ -520,6 +593,8 @@ private fun FolioBrowserScreen(
                     isLanServerRunning = state.lanServerState.isRunning,
                     hasAppUpdate = state.appUpdateState.hasUpdateBadge,
                     isPermanentSidebarShown = adaptive.usePermanentSidebar && permanentSidebarExpanded,
+                    activeRemoteTab = activeRemoteTab,
+                    hasAnyRemoteTab = remoteTabs.isNotEmpty(),
                     onOpenDrawer = {
                         if (adaptive.usePermanentSidebar) {
                             permanentSidebarExpanded = !permanentSidebarExpanded
@@ -528,6 +603,10 @@ private fun FolioBrowserScreen(
                         }
                     },
                         onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
+                        onOpenQrScanner = viewModel::openQrScanner,
+                        onSwitchToLocalHome = viewModel::switchToLocalHomeTab,
+                        onReloadRemoteTab = { activeRemoteTab?.let { remoteWebPool.reload(it.id) } },
+                        onCloseRemoteTab = { activeRemoteTab?.let { viewModel.closeTab(it.id) } },
                         onToggleSplitPane = viewModel::toggleSplitPaneMode,
                         onBreadcrumbClick = { path ->
                             viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
@@ -764,7 +843,7 @@ private fun FolioBrowserScreen(
                         )
                     }
 
-                    if (!state.isSplitPaneMode) {
+                    if (!state.isSplitPaneMode && activeRemoteTab == null) {
                         val selectedNodes = remember(state.selectedPaths, state.items) {
                             if (state.selectedPaths.isEmpty()) emptyList()
                             else state.items.filter { it.path in state.selectedPaths }
@@ -805,7 +884,8 @@ private fun FolioBrowserScreen(
 
                     ClipboardFloatingPill(
                         clipboard = state.clipboard,
-                        visible = !state.isSelectionMode &&
+                        visible = activeRemoteTab == null &&
+                            !state.isSelectionMode &&
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
@@ -819,7 +899,8 @@ private fun FolioBrowserScreen(
                     )
 
                     CreateActionFab(
-                        visible = !state.isSelectionMode &&
+                        visible = activeRemoteTab == null &&
+                            !state.isSelectionMode &&
                             !state.isUsageChartMode &&
                             !state.isRecentsMode &&
                             !state.isTrashMode &&
@@ -832,6 +913,18 @@ private fun FolioBrowserScreen(
                         onClick = { showCreateMenu = true },
                         modifier = Modifier.align(Alignment.BottomEnd)
                     )
+
+                    // Always-mounted keep-alive WebView pool for scanned remote LAN tabs.
+                    // Stays View.GONE when viewing local tabs, keeping live screen control & transfers alive!
+                    if (remoteTabs.isNotEmpty()) {
+                        RemoteWebTabHostLayer(
+                            pool = remoteWebPool,
+                            remoteTabs = remoteTabs,
+                            activeRemoteTab = activeRemoteTab,
+                            onRescanQr = viewModel::openQrScanner,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -878,6 +971,7 @@ private fun FolioBrowserScreen(
                         onOpenTrash = { viewModel.setTrashMode(true) },
                         onOpenVault = { viewModel.setVaultMode(true) },
                         onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
+                        onOpenQrScanner = viewModel::openQrScanner,
                         onToggleSplitPane = viewModel::toggleSplitPaneMode,
                         onOpenTag = viewModel::openTagView,
                         onOpenStorageAnalyzer = viewModel::openUsageChartAt,
@@ -902,7 +996,9 @@ private fun FolioBrowserScreen(
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !state.appUpdateState.isVisible &&
+                gesturesEnabled = !state.showQrScannerOverlay &&
+                    activeRemoteTab == null &&
+                    !state.appUpdateState.isVisible &&
                     state.previewState is PreviewModalState.None &&
                     !state.isTabSwitcherVisible &&
                     state.zipBrowserState == null &&
@@ -946,6 +1042,10 @@ private fun FolioBrowserScreen(
                         },
                         onOpenLanTransfer = {
                             viewModel.setLanTransferVisible(true)
+                            closeDrawerIfModal()
+                        },
+                        onOpenQrScanner = {
+                            viewModel.openQrScanner()
                             closeDrawerIfModal()
                         },
                         onToggleSplitPane = {
@@ -1015,6 +1115,7 @@ private fun FolioBrowserScreen(
                 onUpdateScreenMirrorConfig = viewModel::updateScreenMirrorConfig,
                 onToggleRemoteControl = viewModel::setLanRemoteControlEnabled,
                 onOpenAccessibilitySettings = viewModel::openRemoteAccessibilitySettings,
+                onOpenQrScanner = viewModel::openQrScanner,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
             )
 
@@ -1037,7 +1138,15 @@ private fun FolioBrowserScreen(
                     viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
                     viewModel.openNewTab(targetPath)
                 },
+                onOpenQrScanner = viewModel::openQrScanner,
                 onDismiss = { viewModel.setTabSwitcherVisible(false) }
+            )
+
+            // Built-in Camera2 QR Code Scanner for Android-to-Android LAN pairing
+            QrScannerOverlay(
+                visible = state.showQrScannerOverlay,
+                onTargetScanned = viewModel::openRemoteLanTab,
+                onDismiss = viewModel::closeQrScanner
             )
 
             // Dual-Pane Folder Diff & Incremental Sync Overlay

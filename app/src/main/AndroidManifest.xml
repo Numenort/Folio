@@ -32,6 +32,15 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
 
+    <!-- Built-in QR scanner for instant Android-to-Android LAN pairing -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+
     <!-- Allow listing installed apps to display friendly app names inside /Android/data and /Android/obb -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -63,6 +72,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Folio"
+        android:usesCleartextTraffic="true"
         tools:targetApi="35">
 
         <activity

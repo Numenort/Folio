@@ -18,6 +18,17 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 28,
+            versionName = "1.12.0",
+            title = "内置扫码连设备 · 安卓互连控屏标签页 · 修复横屏切竖屏黑屏",
+            highlights = listOf(
+                "内置原生 Camera2 二维码扫码器（侧边栏 / 局域网面板 / 多页面切换器一键直达）：支持实时取景、点击对焦、手电筒补光、相册选图识别二维码及手动输入局域网地址，无需依赖第三方扫码或 Google 服务",
+                "安卓 ↔ 安卓双向局域网互连与控屏：扫码后自动新增一个「远程设备标签页」呈现完整局域网控制台（与电脑网页一致，支持文件上传/下载直存 Download、截屏直存、实时屏幕与触控操作）；两台安卓手机/平板可同时开启服务并互相连接控制",
+                "控屏期间无缝自由切换标签页：顶栏常驻「主页」一键直达按钮与 `[N]` 多页面切换角标，切回本地主页查阅文件时远程连接与投屏会话后台保活不断连，随时一键切回继续操控",
+                "彻底修复实时投屏看视频「横屏切回竖屏后黑屏但仍能操控」的问题：改用 DisplayManager 实时物理方向判定 + 240ms 旋转防抖、规范先解绑 VirtualDisplay Surface 再释放编码器顺序并加入无帧自愈看门狗、服务端缓存最新 IDR 关键帧实现静屏 0ms 秒出画面，同时优化网页端首帧未就绪防误 seek 与移动端触控长按防误触返回"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 27,
             versionName = "1.11.0",
             title = "UI 质感精雕 · 自定义字体工作室 · 优雅统一弹窗体系",

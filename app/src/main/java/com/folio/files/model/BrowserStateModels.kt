@@ -45,8 +45,14 @@ data class BrowserTab(
     val scrollIndexByPath: Map<String, Int> = emptyMap(),
     val itemCount: Int = 0,
     val previewRows: List<TabPreviewRow> = emptyList(),
-    val lastVisitedMs: Long = System.currentTimeMillis()
-)
+    val lastVisitedMs: Long = System.currentTimeMillis(),
+    val remoteUrl: String? = null,
+    val remoteHostLabel: String? = null,
+    val isRemoteScreenActive: Boolean = false
+) {
+    val isRemoteWebTab: Boolean
+        get() = !remoteUrl.isNullOrBlank()
+}
 
 enum class ClipboardOperation {
     COPY,

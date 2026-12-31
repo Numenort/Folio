@@ -12,8 +12,8 @@ android {
         applicationId = "com.folio.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.11.0"
+        versionCode = 28
+        versionName = "1.12.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -111,6 +111,9 @@ dependencies {
     // Shizuku for high-speed /Android/data and /Android/obb access
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // Pure-Java lightweight QR decoder (zero GMS, R8 shrinks to ~90 KB)
+    implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
