@@ -19,10 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,7 +39,7 @@ import com.folio.files.data.FolioReleaseNote
 import com.folio.files.ui.theme.FolioThemeTokens
 
 /**
- * Clean What's New dialog displayed automatically once after each app update,
+ * Refined What's New dialog displayed automatically once after each app update,
  * and openable anytime from the sidebar drawer to browse full release history.
  */
 @Composable
@@ -55,45 +53,13 @@ fun ChangelogDialog(
     val displayedNotes = if (showAll) FolioChangelog.allReleases else highlightedNotes
     val latestVersion = displayedNotes.firstOrNull()?.versionName ?: ""
 
-    AlertDialog(
+    FolioElegantDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated,
-        shape = RoundedCornerShape(20.dp),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (showFullHistoryInitially) "Folio 更新日志" else "Folio v$latestVersion 更新日志",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = if (showFullHistoryInitially) "完整版本演进记录" else "新版本亮点一览",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted
-                    )
-                }
-            }
-        },
-        text = {
+        title = if (showFullHistoryInitially) "Folio 更新日志" else "Folio v$latestVersion 更新日志",
+        subtitle = if (showFullHistoryInitially) "完整版本演进记录" else "新版本亮点一览",
+        icon = Icons.Rounded.AutoAwesome,
+        maxWidthDp = 480,
+        content = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -108,10 +74,10 @@ fun ChangelogDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (idx == 0) palette.surfaceSubtle.copy(alpha = 0.7f) else palette.canvas.copy(alpha = 0.45f))
-                            .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (idx == 0) palette.surfaceSubtle.copy(alpha = 0.72f) else palette.canvas.copy(alpha = 0.55f))
+                            .border(0.6.dp, if (idx == 0) palette.accent.copy(alpha = 0.25f) else palette.hairline, RoundedCornerShape(15.dp))
+                            .padding(13.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Row(
@@ -120,9 +86,9 @@ fun ChangelogDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(7.dp))
                                     .background(if (idx == 0) palette.accent else palette.surfaceElevated)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = "v${note.versionName}",
@@ -171,17 +137,17 @@ fun ChangelogDialog(
                 }
             }
         },
-        confirmButton = {
+        actions = {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
                 Button(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .fillMaxWidth(0.76f)
-                        .height(44.dp)
+                        .fillMaxWidth(0.78f)
+                        .height(45.dp)
                 ) {
                     Text(
                         text = if (showFullHistoryInitially) "关闭" else "知道了，开始体验",

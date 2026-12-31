@@ -22,12 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,7 +35,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
@@ -94,22 +93,18 @@ fun CompressZipOptionsDialog(
     var showPassword by remember { mutableStateOf(false) }
     var encMode by remember { mutableStateOf(ZipEncryptionMode.AES_256) }
 
-    AlertDialog(
+    FolioElegantDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated,
-        title = {
-            Text(
-                text = "打包为 ZIP（$itemCount 项）",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary
-            )
-        },
-        text = {
+        title = "打包为 ZIP（$itemCount 项）",
+        subtitle = "支持标准 ZIP 或 WinZip AES-256 密码保护",
+        icon = if (password.isNotEmpty()) Icons.Rounded.Lock else Icons.Rounded.FolderZip,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = nameField,
                     onValueChange = { nameField = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(13.dp),
                     label = { Text("压缩包名称") },
                     placeholder = { Text("例如 backup.zip") },
                     modifier = Modifier.fillMaxWidth()
@@ -119,6 +114,7 @@ fun CompressZipOptionsDialog(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(13.dp),
                     label = { Text("加密密码（留空则不加密）") },
                     placeholder = { Text("可选：设置解压密码") },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -142,15 +138,15 @@ fun CompressZipOptionsDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
                                 .border(
                                     width = if (selected) 1.dp else 0.5.dp,
                                     color = if (selected) palette.accent else palette.hairline,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable { encMode = mode }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             Text(
                                 text = mode.label,
@@ -168,36 +164,22 @@ fun CompressZipOptionsDialog(
                 }
             }
         },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("取消", color = palette.textSecondary)
+        actions = {
+            FolioDialogActionBar(
+                dismissLabel = "取消",
+                confirmLabel = if (password.isNotEmpty()) "加密打包" else "开始打包",
+                confirmEnabled = nameField.text.isNotBlank(),
+                onDismiss = onDismiss,
+                onConfirm = {
+                    val trimmedName = nameField.text.trim()
+                    if (trimmedName.isNotEmpty()) {
+                        val pwd = password.takeIf { it.isNotEmpty() }
+                        val effectiveMode = if (pwd != null) encMode else ZipEncryptionMode.NONE
+                        onConfirm(trimmedName, pwd, effectiveMode)
+                        onDismiss()
+                    }
                 }
-                Button(
-                    onClick = {
-                        val trimmedName = nameField.text.trim()
-                        if (trimmedName.isNotEmpty()) {
-                            val pwd = password.takeIf { it.isNotEmpty() }
-                            val effectiveMode = if (pwd != null) encMode else ZipEncryptionMode.NONE
-                            onConfirm(trimmedName, pwd, effectiveMode)
-                            onDismiss()
-                        }
-                    },
-                    enabled = nameField.text.isNotBlank(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(if (password.isNotEmpty()) "加密打包" else "开始打包")
-                }
-            }
+            )
         }
     )
 }
@@ -216,31 +198,15 @@ fun ArchivePasswordDialog(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    FolioElegantDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated,
-        icon = {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(palette.accentSoft),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
-            }
-        },
-        title = {
-            Text(
-                text = "输入压缩包密码",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary
-            )
-        },
-        text = {
+        title = "输入压缩包密码",
+        subtitle = archiveName,
+        icon = Icons.Rounded.Lock,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "「$archiveName」已加密，请输入解压密码（仅保存在本次会话内存中）",
+                    text = "该压缩包已加密，密码仅保存在本次会话内存中",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary
                 )
@@ -248,6 +214,7 @@ fun ArchivePasswordDialog(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(13.dp),
                     placeholder = { Text("输入解压密码") },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -272,28 +239,14 @@ fun ArchivePasswordDialog(
                 }
             }
         },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("取消", color = palette.textSecondary)
-                }
-                Button(
-                    onClick = { if (password.isNotEmpty()) onConfirm(password) },
-                    enabled = password.isNotEmpty(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("解锁")
-                }
-            }
+        actions = {
+            FolioDialogActionBar(
+                dismissLabel = "取消",
+                confirmLabel = "解锁",
+                confirmEnabled = password.isNotEmpty(),
+                onDismiss = onDismiss,
+                onConfirm = { if (password.isNotEmpty()) onConfirm(password) }
+            )
         }
     )
 }
@@ -313,40 +266,18 @@ fun ImageCompressSheet(
     var maxEdgePx by remember { mutableIntStateOf(0) }
     val totalOrig = remember(targets) { targets.sumOf { it.size.coerceAtLeast(0L) } }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = "图片压缩 / 格式转换",
+            subtitle = "已选 ${targets.size} 张 · 原总大小 ${FileFormatters.formatSize(totalOrig)} · 4 路并发",
+            icon = Icons.Rounded.Image
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("图片压缩 / 格式转换", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text(
-                        text = "已选 ${targets.size} 张 · 原总大小 ${FileFormatters.formatSize(totalOrig)} · 4 路并发处理",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted
-                    )
-                }
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
             Text("输出格式", style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 ImageOutputFormat.entries.forEach { fmt ->
@@ -354,11 +285,11 @@ fun ImageCompressSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
-                            .border(if (selected) 1.dp else 0.dp, if (selected) palette.accent else Color.Transparent, RoundedCornerShape(10.dp))
+                            .border(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else palette.hairline, RoundedCornerShape(12.dp))
                             .clickable { format = fmt }
-                            .padding(vertical = 9.dp),
+                            .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -395,10 +326,11 @@ fun ImageCompressSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
+                            .border(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else palette.hairline, RoundedCornerShape(10.dp))
                             .clickable { maxEdgePx = edge }
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -411,29 +343,17 @@ fun ImageCompressSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(11.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("取消", color = palette.textSecondary)
+            Spacer(Modifier.height(2.dp))
+            FolioDialogActionBar(
+                dismissLabel = "取消",
+                confirmLabel = "开始处理",
+                onDismiss = onDismiss,
+                onConfirm = {
+                    onConfirm(format, quality.roundToInt(), maxEdgePx)
+                    onDismiss()
                 }
-                Button(
-                    onClick = {
-                        onConfirm(format, quality.roundToInt(), maxEdgePx)
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(11.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("开始处理")
-                }
-            }
+            )
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -459,38 +379,23 @@ fun ImagesToPdfSheet(
     }
     var fitMode by remember { mutableStateOf(PdfPageFitMode.FIT_IMAGE) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = "多图一键合成 PDF",
+            subtitle = "共 ${ordered.size} 页 · 自动校正拍照 EXIF 旋转",
+            icon = Icons.Rounded.PictureAsPdf
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("多图一键合成 PDF", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text("共 ${ordered.size} 页 · 自动校正拍照 EXIF 旋转", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
-                }
-            }
-
             OutlinedTextField(
                 value = fileName,
                 onValueChange = { fileName = it },
                 singleLine = true,
+                shape = RoundedCornerShape(13.dp),
                 label = { Text("输出 PDF 文件名") },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -501,11 +406,11 @@ fun ImagesToPdfSheet(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
-                            .border(if (selected) 1.dp else 0.dp, if (selected) palette.accent else Color.Transparent, RoundedCornerShape(10.dp))
+                            .border(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else palette.hairline, RoundedCornerShape(12.dp))
                             .clickable { fitMode = mode }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = if (mode == PdfPageFitMode.FIT_IMAGE) "原图比例" else "标准 A4",
@@ -528,8 +433,9 @@ fun ImagesToPdfSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(palette.surfaceSubtle)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
                 ) {
                     itemsIndexed(ordered, key = { _, n -> n.path }) { idx, node ->
                         Row(
@@ -586,32 +492,19 @@ fun ImagesToPdfSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(11.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("取消", color = palette.textSecondary)
+            FolioDialogActionBar(
+                dismissLabel = "取消",
+                confirmLabel = "生成 PDF",
+                confirmEnabled = fileName.isNotBlank() && ordered.isNotEmpty(),
+                onDismiss = onDismiss,
+                onConfirm = {
+                    if (fileName.isNotBlank()) {
+                        onConfirm(ordered, fileName.trim(), fitMode)
+                        onDismiss()
+                    }
                 }
-                Button(
-                    onClick = {
-                        if (fileName.isNotBlank()) {
-                            onConfirm(ordered, fileName.trim(), fitMode)
-                            onDismiss()
-                        }
-                    },
-                    enabled = fileName.isNotBlank() && ordered.isNotEmpty(),
-                    shape = RoundedCornerShape(11.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("生成 PDF")
-                }
-            }
+            )
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -647,40 +540,18 @@ fun VideoTrimSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = "视频无损截取片段",
+            subtitle = "${node.name} · 零重编码直拷轨道，原画秒裁",
+            icon = Icons.Rounded.ContentCut
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("视频无损截取片段", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text(
-                        text = "${node.name} · 零重编码直拷轨道，原画秒裁",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
             when {
                 probeError != null -> {
                     Text(probeError.orEmpty(), color = palette.danger, style = MaterialTheme.typography.bodySmall)
@@ -699,9 +570,10 @@ fun VideoTrimSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(palette.surfaceSubtle)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .border(0.5.dp, palette.hairline, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
@@ -733,36 +605,24 @@ fun VideoTrimSheet(
                         value = outName,
                         onValueChange = { outName = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(13.dp),
                         label = { Text("输出文件名") },
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            shape = RoundedCornerShape(11.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("取消", color = palette.textSecondary)
+                    FolioDialogActionBar(
+                        dismissLabel = "取消",
+                        confirmLabel = "无损秒截",
+                        confirmEnabled = outName.isNotBlank() && endMs > startMs,
+                        onDismiss = onDismiss,
+                        onConfirm = {
+                            if (outName.isNotBlank() && endMs > startMs) {
+                                onConfirmTrim(startMs, endMs, outName.trim())
+                                onDismiss()
+                            }
                         }
-                        Button(
-                            onClick = {
-                                if (outName.isNotBlank() && endMs > startMs) {
-                                    onConfirmTrim(startMs, endMs, outName.trim())
-                                    onDismiss()
-                                }
-                            },
-                            enabled = outName.isNotBlank() && endMs > startMs,
-                            shape = RoundedCornerShape(11.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("无损秒截")
-                        }
-                    }
+                    )
+                    Spacer(Modifier.height(4.dp))
                 }
             }
         }

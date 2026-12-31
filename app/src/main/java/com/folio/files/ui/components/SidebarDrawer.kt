@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.BuildConfig
 import com.folio.files.R
+import com.folio.files.data.AppFontConfig
+import com.folio.files.data.AppFontPreset
 import com.folio.files.data.AppThemeMode
 import com.folio.files.data.AppThemeStyle
 import com.folio.files.data.FinderTagColor
@@ -80,6 +83,8 @@ fun SidebarDrawer(
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
     themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    fontConfig: AppFontConfig = AppFontConfig(),
+    customFontDisplayName: String? = null,
     mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
@@ -104,6 +109,7 @@ fun SidebarDrawer(
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onThemeStyleSelected: (AppThemeStyle) -> Unit = {},
+    onOpenFontStudio: () -> Unit = {},
     onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
     latestUpdateTag: String? = null,
     onOpenAppUpdates: () -> Unit = {},
@@ -127,6 +133,8 @@ fun SidebarDrawer(
             shizukuStatus = shizukuStatus,
             themeMode = themeMode,
             themeStyle = themeStyle,
+            fontConfig = fontConfig,
+            customFontDisplayName = customFontDisplayName,
             mediaOpenBehavior = mediaOpenBehavior,
             isUsageChartMode = isUsageChartMode,
             isRecentsMode = isRecentsMode,
@@ -151,6 +159,7 @@ fun SidebarDrawer(
             onRemoveCustomFavorite = onRemoveCustomFavorite,
             onThemeModeSelected = onThemeModeSelected,
             onThemeStyleSelected = onThemeStyleSelected,
+            onOpenFontStudio = onOpenFontStudio,
             onMediaOpenBehaviorSelected = onMediaOpenBehaviorSelected,
             latestUpdateTag = latestUpdateTag,
             onOpenAppUpdates = onOpenAppUpdates,
@@ -171,6 +180,8 @@ fun PermanentTabletSidebar(
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
     themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    fontConfig: AppFontConfig = AppFontConfig(),
+    customFontDisplayName: String? = null,
     mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
@@ -195,6 +206,7 @@ fun PermanentTabletSidebar(
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onThemeStyleSelected: (AppThemeStyle) -> Unit = {},
+    onOpenFontStudio: () -> Unit = {},
     onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
     latestUpdateTag: String? = null,
     onOpenAppUpdates: () -> Unit = {},
@@ -222,6 +234,8 @@ fun PermanentTabletSidebar(
                 shizukuStatus = shizukuStatus,
                 themeMode = themeMode,
                 themeStyle = themeStyle,
+                fontConfig = fontConfig,
+                customFontDisplayName = customFontDisplayName,
                 mediaOpenBehavior = mediaOpenBehavior,
                 isUsageChartMode = isUsageChartMode,
                 isRecentsMode = isRecentsMode,
@@ -246,6 +260,7 @@ fun PermanentTabletSidebar(
                 onRemoveCustomFavorite = onRemoveCustomFavorite,
                 onThemeModeSelected = onThemeModeSelected,
                 onThemeStyleSelected = onThemeStyleSelected,
+                onOpenFontStudio = onOpenFontStudio,
                 onMediaOpenBehaviorSelected = onMediaOpenBehaviorSelected,
                 latestUpdateTag = latestUpdateTag,
                 onOpenAppUpdates = onOpenAppUpdates,
@@ -265,6 +280,8 @@ private fun SidebarPanelBody(
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
     themeStyle: AppThemeStyle,
+    fontConfig: AppFontConfig,
+    customFontDisplayName: String?,
     mediaOpenBehavior: MediaOpenBehavior,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean,
@@ -289,6 +306,7 @@ private fun SidebarPanelBody(
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onThemeStyleSelected: (AppThemeStyle) -> Unit,
+    onOpenFontStudio: () -> Unit,
     onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit,
     latestUpdateTag: String?,
     onOpenAppUpdates: () -> Unit,
@@ -560,6 +578,13 @@ private fun SidebarPanelBody(
                 selectedStyle = themeStyle,
                 onSelectMode = onThemeModeSelected,
                 onSelectStyle = onThemeStyleSelected
+            )
+
+            Spacer(Modifier.height(10.dp))
+            FontStudioSidebarCard(
+                fontConfig = fontConfig,
+                customFontDisplayName = customFontDisplayName,
+                onClick = onOpenFontStudio
             )
 
             Spacer(Modifier.height(12.dp))
@@ -935,6 +960,81 @@ private fun ThemeModeSelector(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FontStudioSidebarCard(
+    fontConfig: AppFontConfig,
+    customFontDisplayName: String?,
+    onClick: () -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    val activeLabel = when {
+        fontConfig.preset == AppFontPreset.CUSTOM && !customFontDisplayName.isNullOrBlank() -> customFontDisplayName
+        else -> fontConfig.preset.label
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(palette.surfaceSubtle.copy(alpha = 0.78f))
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(13.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.accentSoft)
+                .border(0.6.dp, palette.accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Aa",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = palette.accent
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "字体与排版",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary
+            )
+            Text(
+                text = "$activeLabel · ${fontConfig.fontScale.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(palette.accentSoft)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "${(fontConfig.fontScale.scale * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = palette.textMuted,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 

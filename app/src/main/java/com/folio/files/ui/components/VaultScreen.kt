@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Output
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -583,15 +582,18 @@ private fun ChangeVaultPinDialog(
     var newPin by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    FolioElegantDialog(
         onDismissRequest = onDismiss,
-        title = { Text("修改保险箱密码", style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        title = "修改保险箱密码",
+        subtitle = "重新加密 AES-256 保险箱主密钥",
+        icon = Icons.Rounded.Key,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = oldPin,
                     onValueChange = { oldPin = it.take(16); err = null },
                     singleLine = true,
+                    shape = RoundedCornerShape(13.dp),
                     visualTransformation = PasswordVisualTransformation(),
                     label = { Text("原密码") },
                     modifier = Modifier.fillMaxWidth()
@@ -600,6 +602,7 @@ private fun ChangeVaultPinDialog(
                     value = newPin,
                     onValueChange = { newPin = it.take(16); err = null },
                     singleLine = true,
+                    shape = RoundedCornerShape(13.dp),
                     visualTransformation = PasswordVisualTransformation(),
                     label = { Text("新密码（4–16 位）") },
                     modifier = Modifier.fillMaxWidth()
@@ -609,18 +612,17 @@ private fun ChangeVaultPinDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
+        actions = {
+            FolioDialogActionBar(
+                dismissLabel = "取消",
+                confirmLabel = "确认修改",
+                confirmEnabled = oldPin.isNotEmpty() && newPin.length >= 4,
+                onDismiss = onDismiss,
+                onConfirm = {
                     if (newPin.length < 4) err = "新密码至少 4 位"
                     else onConfirm(oldPin, newPin)
                 }
-            ) {
-                Text("确认修改")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            )
         }
     )
 }

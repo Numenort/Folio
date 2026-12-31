@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -178,7 +178,7 @@ fun TopBrowserBar(
                 IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (adaptive.usePermanentSidebar) Icons.Rounded.ViewSidebar else Icons.Rounded.Menu,
+                            imageVector = if (adaptive.usePermanentSidebar) Icons.AutoMirrored.Rounded.ViewSidebar else Icons.Rounded.Menu,
                             contentDescription = if (adaptive.usePermanentSidebar) "切换左侧边栏" else "打开侧边栏",
                             tint = if (adaptive.usePermanentSidebar && isPermanentSidebarShown) palette.accent else palette.textPrimary
                         )

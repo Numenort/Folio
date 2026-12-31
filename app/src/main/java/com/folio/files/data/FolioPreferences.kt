@@ -144,6 +144,34 @@ class FolioPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
     }
 
+    fun loadFontConfig(): AppFontConfig {
+        val preset = runCatching {
+            AppFontPreset.valueOf(prefs.getString(KEY_FONT_PRESET, AppFontPreset.SYSTEM.name)!!)
+        }.getOrDefault(AppFontPreset.SYSTEM)
+        val customPath = prefs.getString(KEY_CUSTOM_FONT_PATH, null)?.takeIf { it.isNotBlank() }
+        val scale = runCatching {
+            AppFontScale.valueOf(prefs.getString(KEY_FONT_SCALE, AppFontScale.STANDARD.name)!!)
+        }.getOrDefault(AppFontScale.STANDARD)
+        val effectivePreset = if (preset == AppFontPreset.CUSTOM && customPath == null) {
+            AppFontPreset.SYSTEM
+        } else {
+            preset
+        }
+        return AppFontConfig(
+            preset = effectivePreset,
+            customFontPath = customPath,
+            fontScale = scale
+        )
+    }
+
+    fun saveFontConfig(config: AppFontConfig) {
+        prefs.edit()
+            .putString(KEY_FONT_PRESET, config.preset.name)
+            .putString(KEY_CUSTOM_FONT_PATH, config.customFontPath)
+            .putString(KEY_FONT_SCALE, config.fontScale.name)
+            .apply()
+    }
+
     companion object {
         private const val KEY_SORT_FIELD = "sort_field"
         private const val KEY_SORT_DIR = "sort_dir"
@@ -156,5 +184,8 @@ class FolioPreferences(context: Context) {
         private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
         private const val KEY_MEDIA_OPEN_BEHAVIOR = "media_open_behavior"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_FONT_PRESET = "font_preset"
+        private const val KEY_CUSTOM_FONT_PATH = "custom_font_path"
+        private const val KEY_FONT_SCALE = "font_scale"
     }
 }

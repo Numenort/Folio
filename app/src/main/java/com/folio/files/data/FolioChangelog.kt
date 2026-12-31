@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 27,
+            versionName = "1.11.0",
+            title = "UI 质感精雕 · 自定义字体工作室 · 优雅统一弹窗体系",
+            highlights = listOf(
+                "全新「字体与排版工作室」：侧边栏新增实时预览卡片，内置 5 款精选排版风格（系统默认 / 现代黑体 / 书卷宋体 / 极客等宽 / 轻盈细体）与 4 档全局字号缩放（紧凑 92% / 标准 100% / 舒展 108% / 大字 116%），全局零重启即时生效",
+                "支持导入任意本地自定义字体（.ttf / .otf / .ttc）：既可在字体工作室选择系统文件导入管理多套字体库，也可直接在 Folio 文件列表长按/更多菜单点击「设为 Folio 应用字体」一键应用，且不增加安装包体积",
+                "全面重塑全应用弹窗与底部面板视觉语言：所有对话框升级为阻尼弹性缩放+渐显入场、26dp 圆角、微光渐变描边、带色柔和渐变方圆图标头与等高 44dp 胶囊操作栏；所有底部面板统一为 28dp 顶圆角、极简药丸抓手、精致图标标题栏与平板 560dp 优雅居中限宽"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 26,
             versionName = "1.10.0",
             title = "全面适配安卓平板 · 桌面级常驻侧边栏 & 左右双栏 & 键盘快捷键",

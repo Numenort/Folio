@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.GppMaybe
@@ -26,7 +27,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,30 +67,17 @@ fun PhotoExifBottomSheet(
     val palette = FolioThemeTokens.palette
     val clipboard = LocalClipboardManager.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = "照片 EXIF 与隐私信息",
+            subtitle = state.node.name,
+            icon = Icons.Rounded.CameraAlt
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            Text(
-                text = "照片 EXIF 与隐私信息",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary
-            )
-            Text(
-                text = state.node.name,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(Modifier.height(12.dp))
 
             when {
                 state.isLoading -> {

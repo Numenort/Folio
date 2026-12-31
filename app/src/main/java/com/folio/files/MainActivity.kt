@@ -70,6 +70,7 @@ import com.folio.files.ui.components.DuplicateFilesView
 import com.folio.files.ui.components.FileInspectorSheet
 import com.folio.files.ui.components.FileListContent
 import com.folio.files.ui.components.FolderDiffOverlay
+import com.folio.files.ui.components.FontStudioBottomSheet
 import com.folio.files.ui.components.ImageCompressSheet
 import com.folio.files.ui.components.ImagesToPdfSheet
 import com.folio.files.ui.components.ItemContextMenuSheet
@@ -134,6 +135,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val fontPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importCustomFontUri(uri)
+        }
+    }
+
     private var currentRefreshRateHz by mutableStateOf(60)
     private var maxRefreshRateHz by mutableStateOf(60)
 
@@ -154,7 +163,11 @@ class MainActivity : ComponentActivity() {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
-            FolioTheme(themeMode = state.themeMode, themeStyle = state.themeStyle) {
+            FolioTheme(
+                themeMode = state.themeMode,
+                themeStyle = state.themeStyle,
+                fontConfig = state.fontConfig
+            ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val adaptive = remember(maxWidth, maxHeight) {
                         FolioAdaptiveMetrics.compute(
@@ -169,7 +182,8 @@ class MainActivity : ComponentActivity() {
                             maxRefreshRateHz = maxRefreshRateHz,
                             onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
                             onLaunchSafTreePicker = ::launchSafTreePicker,
-                            onLaunchScreenCapture = ::launchScreenCapturePrompt
+                            onLaunchScreenCapture = ::launchScreenCapturePrompt,
+                            onLaunchFontFilePicker = ::launchFontFilePicker
                         )
                     }
                 }
@@ -331,6 +345,22 @@ class MainActivity : ComponentActivity() {
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         runCatching { screenCaptureLauncher.launch(mpm.createScreenCaptureIntent()) }
     }
+
+    private fun launchFontFilePicker() {
+        runCatching {
+            fontPickerLauncher.launch(
+                arrayOf(
+                    "font/ttf",
+                    "font/otf",
+                    "font/collection",
+                    "application/x-font-ttf",
+                    "application/x-font-otf",
+                    "application/octet-stream",
+                    "*/*"
+                )
+            )
+        }
+    }
 }
 
 @Composable
@@ -340,7 +370,8 @@ private fun FolioBrowserScreen(
     maxRefreshRateHz: Int,
     onRequestAllFilesPermission: () -> Unit,
     onLaunchSafTreePicker: (String) -> Unit,
-    onLaunchScreenCapture: () -> Unit
+    onLaunchScreenCapture: () -> Unit,
+    onLaunchFontFilePicker: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val adaptive = LocalFolioAdaptiveMetrics.current
@@ -805,6 +836,12 @@ private fun FolioBrowserScreen(
             }
         }
 
+    val activeCustomFontName = remember(state.fontConfig.customFontPath, state.installedCustomFonts) {
+        state.installedCustomFonts
+            .firstOrNull { it.filePath == state.fontConfig.customFontPath }
+            ?.displayName
+    }
+
     Box(Modifier.fillMaxSize()) {
         if (adaptive.usePermanentSidebar) {
             Row(Modifier.fillMaxSize()) {
@@ -821,6 +858,8 @@ private fun FolioBrowserScreen(
                         shizukuStatus = state.shizukuStatus,
                         themeMode = state.themeMode,
                         themeStyle = state.themeStyle,
+                        fontConfig = state.fontConfig,
+                        customFontDisplayName = activeCustomFontName,
                         mediaOpenBehavior = state.mediaOpenBehavior,
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
@@ -845,6 +884,7 @@ private fun FolioBrowserScreen(
                         onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
                         onThemeModeSelected = viewModel::setThemeMode,
                         onThemeStyleSelected = viewModel::setThemeStyle,
+                        onOpenFontStudio = viewModel::openFontStudio,
                         onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
                         latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
                         onOpenAppUpdates = viewModel::openAppUpdateOverlay,
@@ -876,6 +916,8 @@ private fun FolioBrowserScreen(
                         shizukuStatus = state.shizukuStatus,
                         themeMode = state.themeMode,
                         themeStyle = state.themeStyle,
+                        fontConfig = state.fontConfig,
+                        customFontDisplayName = activeCustomFontName,
                         mediaOpenBehavior = state.mediaOpenBehavior,
                         isUsageChartMode = state.isUsageChartMode,
                         isRecentsMode = state.isRecentsMode,
@@ -921,6 +963,10 @@ private fun FolioBrowserScreen(
                         onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
                         onThemeModeSelected = viewModel::setThemeMode,
                         onThemeStyleSelected = viewModel::setThemeStyle,
+                        onOpenFontStudio = {
+                            viewModel.openFontStudio()
+                            closeDrawerIfModal()
+                        },
                         onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
                         latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
                         onOpenAppUpdates = {
@@ -1133,6 +1179,7 @@ private fun FolioBrowserScreen(
             onImageToPdf = { pdfImageTargets = listOf(node) },
             onTrimVideo = { videoTrimTarget = node },
             onExtractVideoAudio = { viewModel.extractAudioFromVideoNode(node) },
+            onApplyFontFile = { viewModel.applyFontFileNode(node) },
             onMoveToVault = { viewModel.moveNodesToVault(listOf(node)) },
             onEditTags = { tagTargets = listOf(node) },
             onCopy = {
@@ -1339,6 +1386,19 @@ private fun FolioBrowserScreen(
                 onDismiss = viewModel::dismissChangelogDialog
             )
         }
+    }
+
+    if (state.showFontStudioSheet) {
+        FontStudioBottomSheet(
+            fontConfig = state.fontConfig,
+            installedCustomFonts = state.installedCustomFonts,
+            onSelectPreset = viewModel::setFontPreset,
+            onSelectCustomFont = viewModel::selectCustomFont,
+            onDeleteCustomFont = viewModel::deleteCustomFont,
+            onSelectFontScale = viewModel::setFontScale,
+            onImportFontFile = onLaunchFontFilePicker,
+            onDismiss = viewModel::closeFontStudio
+        )
     }
 
     state.inspectorState?.let { inspector ->

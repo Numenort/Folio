@@ -24,13 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,37 +73,21 @@ fun BatchRenameSheet(
     val conflictCount = remember(plan) { plan.count { it.conflictError != null } }
     val canApply = specError == null && conflictCount == 0 && changedCount > 0
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = "批量重命名（已选 ${targets.size} 项）",
+            subtitle = "实时预览改名结果，自动检测重名冲突",
+            icon = Icons.Rounded.DriveFileRenameOutline,
+            trailing = {
+                TextButton(onClick = onDismiss) { Text("取消", color = palette.textMuted) }
+            }
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "批量重命名（已选 ${targets.size} 项）",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "实时预览改名结果，自动检测重名冲突",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted
-                    )
-                }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
-
-            Spacer(Modifier.height(10.dp))
 
             // Mode switcher pills
             Row(

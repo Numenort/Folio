@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -18,8 +19,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.folio.files.data.AppFontConfig
+import com.folio.files.data.AppFontPreset
 import com.folio.files.data.AppThemeMode
 import com.folio.files.data.AppThemeStyle
+import com.folio.files.data.CustomFontManager
 
 @Immutable
 data class FolioPalette(
@@ -352,65 +356,110 @@ fun resolveFolioPalette(
 
 val LocalFolioPalette = staticCompositionLocalOf { LightFolioPalette }
 val LocalFolioThemeStyle = staticCompositionLocalOf { AppThemeStyle.DEFAULT }
+val LocalFolioFontConfig = staticCompositionLocalOf { AppFontConfig() }
 
 object FolioThemeTokens {
     val palette: FolioPalette
         @Composable get() = LocalFolioPalette.current
     val style: AppThemeStyle
         @Composable get() = LocalFolioThemeStyle.current
+    val fontConfig: AppFontConfig
+        @Composable get() = LocalFolioFontConfig.current
 }
 
-private val FolioTypography = Typography(
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = (-0.1).sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 21.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 19.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp
+fun buildFolioTypography(
+    fontConfig: AppFontConfig,
+    resolvedFamily: FontFamily
+): Typography {
+    val s = fontConfig.fontScale.scale
+    val preset = fontConfig.preset
+    val bodyW = CustomFontManager.resolveBodyWeight(preset)
+    val titleW = CustomFontManager.resolveTitleWeight(preset)
+    val trackingBoost = when (preset) {
+        AppFontPreset.AIRY_LIGHT -> 0.25f
+        AppFontPreset.EDITORIAL_SERIF -> 0.1f
+        AppFontPreset.HUMANIST_SANS -> -0.1f
+        else -> 0f
+    }
+    return Typography(
+        headlineSmall = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = (22f * s).sp,
+            lineHeight = (29f * s).sp,
+            letterSpacing = (-0.25f + trackingBoost).sp
+        ),
+        titleLarge = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = titleW,
+            fontSize = (20f * s).sp,
+            lineHeight = (26f * s).sp,
+            letterSpacing = (-0.2f + trackingBoost).sp
+        ),
+        titleMedium = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = titleW,
+            fontSize = (16f * s).sp,
+            lineHeight = (22f * s).sp,
+            letterSpacing = (-0.1f + trackingBoost).sp
+        ),
+        titleSmall = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = titleW,
+            fontSize = (14.5f * s).sp,
+            lineHeight = (20f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        bodyLarge = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = bodyW,
+            fontSize = (15f * s).sp,
+            lineHeight = (22f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = bodyW,
+            fontSize = (14f * s).sp,
+            lineHeight = (20f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        bodySmall = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = bodyW,
+            fontSize = (12.2f * s).sp,
+            lineHeight = (17f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        labelLarge = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = (13.5f * s).sp,
+            lineHeight = (18f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        labelMedium = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (12f * s).sp,
+            lineHeight = (16f * s).sp,
+            letterSpacing = trackingBoost.sp
+        ),
+        labelSmall = TextStyle(
+            fontFamily = resolvedFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = (11f * s).sp,
+            lineHeight = (14.5f * s).sp,
+            letterSpacing = trackingBoost.sp
+        )
     )
-)
+}
 
 @Composable
 fun FolioTheme(
     themeMode: AppThemeMode,
     themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    fontConfig: AppFontConfig = AppFontConfig(),
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -421,6 +470,18 @@ fun FolioTheme(
     }
     val isOled = themeMode == AppThemeMode.OLED_BLACK
     val palette = resolveFolioPalette(themeStyle, useDark, isOled)
+
+    val resolvedFontFamily = remember(fontConfig.preset, fontConfig.customFontPath) {
+        if (fontConfig.preset == AppFontPreset.CUSTOM) {
+            CustomFontManager.loadFontFamily(fontConfig.customFontPath)
+                ?: CustomFontManager.resolveBuiltInFamily(AppFontPreset.SYSTEM)
+        } else {
+            CustomFontManager.resolveBuiltInFamily(fontConfig.preset)
+        }
+    }
+    val typography = remember(fontConfig, resolvedFontFamily) {
+        buildFolioTypography(fontConfig, resolvedFontFamily)
+    }
 
     val colorScheme = if (useDark) {
         darkColorScheme(
@@ -470,11 +531,12 @@ fun FolioTheme(
 
     CompositionLocalProvider(
         LocalFolioPalette provides palette,
-        LocalFolioThemeStyle provides themeStyle
+        LocalFolioThemeStyle provides themeStyle,
+        LocalFolioFontConfig provides fontConfig
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = FolioTypography,
+            typography = typography,
             content = content
         )
     }

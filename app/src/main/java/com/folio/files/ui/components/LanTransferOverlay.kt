@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
+import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
@@ -35,8 +37,6 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ScreenShare
-import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -478,7 +478,7 @@ fun LanTransferOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (screenMirrorStats.isSharing) Icons.Rounded.ScreenShare else Icons.Rounded.StopScreenShare,
+                                imageVector = if (screenMirrorStats.isSharing) Icons.AutoMirrored.Rounded.ScreenShare else Icons.AutoMirrored.Rounded.StopScreenShare,
                                 contentDescription = null,
                                 tint = if (screenMirrorStats.isSharing) palette.success else palette.accent,
                                 modifier = Modifier.size(20.dp)
@@ -672,7 +672,7 @@ fun LanTransferOverlay(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            imageVector = if (screenMirrorStats.isSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                            imageVector = if (screenMirrorStats.isSharing) Icons.AutoMirrored.Rounded.StopScreenShare else Icons.AutoMirrored.Rounded.ScreenShare,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )

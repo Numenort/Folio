@@ -33,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,36 +91,23 @@ fun TagPickerBottomSheet(
     val normPaths = targets.map { PathRouter.normalize(it.path) }
     val title = if (targets.size == 1) "为「${targets.first().name}」设置标签" else "为选中的 ${targets.size} 项设置彩色标签"
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+    FolioElegantBottomSheet(onDismissRequest = onDismiss) {
+        FolioSheetHeader(
+            title = title,
+            subtitle = "可多选彩色标签，侧边栏支持按颜色跨目录聚合查看",
+            icon = Icons.AutoMirrored.Rounded.Label,
+            trailing = {
                 TextButton(onClick = { onClearAllTags(); onDismiss() }) {
                     Text("清空标签", color = palette.textMuted)
                 }
             }
-            Text(
-                text = "可同时勾选多个颜色标签，侧边栏支持按颜色跨目录聚合查看",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textMuted
-            )
-            Spacer(Modifier.height(12.dp))
-
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             FinderTagColor.entries.forEach { tag ->
                 val countWithTag = normPaths.count { tag in tagsByPath[it].orEmpty() }
                 val allHave = countWithTag == normPaths.size && normPaths.isNotEmpty()
@@ -130,10 +116,15 @@ fun TagPickerBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (allHave) tag.color.copy(alpha = 0.12f) else Color.Transparent)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (allHave) tag.color.copy(alpha = 0.13f) else Color.Transparent)
+                        .border(
+                            width = if (allHave) 0.8.dp else 0.dp,
+                            color = if (allHave) tag.color.copy(alpha = 0.35f) else Color.Transparent,
+                            shape = RoundedCornerShape(12.dp)
+                        )
                         .clickable { onToggleTag(tag) }
-                        .padding(horizontal = 10.dp, vertical = 11.dp),
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -165,7 +156,7 @@ fun TagPickerBottomSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

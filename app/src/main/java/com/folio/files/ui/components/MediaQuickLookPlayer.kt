@@ -54,8 +54,8 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1213,46 +1213,46 @@ fun MediaOpenChoiceDialog(
     val isVideo = node.category == FileCategory.VIDEO
     val extUpper = node.extension.uppercase().ifBlank { if (isVideo) "视频" else "音频" }
 
-    AlertDialog(
+    FolioElegantDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceElevated,
-        shape = RoundedCornerShape(20.dp),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                FileIconBadge(node = node, isSelected = false, size = 42.dp)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isVideo) "打开视频" else "打开音频",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = node.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$extUpper · ${FileFormatters.formatSize(node.size)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted
-                    )
-                }
-            }
-        },
-        text = {
+        title = if (isVideo) "打开视频" else "打开音频",
+        subtitle = "$extUpper · ${FileFormatters.formatSize(node.size)}",
+        icon = if (isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+        maxWidthDp = 420,
+        content = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surfaceSubtle.copy(alpha = 0.72f))
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FileIconBadge(node = node, isSelected = false, size = 38.dp)
+                    Text(
+                        text = node.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
                 Button(
                     onClick = { onPlayBuiltIn(rememberChoice) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = Color.White
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp)
@@ -1263,7 +1263,8 @@ fun MediaOpenChoiceDialog(
                 }
                 OutlinedButton(
                     onClick = { onOpenWithOtherApp(rememberChoice) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, palette.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
@@ -1322,14 +1323,14 @@ fun MediaOpenChoiceDialog(
                 }
             }
         },
-        confirmButton = {
+        actions = {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
                 TextButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(0.55f)
                 ) {
                     Text("取消", color = palette.textMuted, fontWeight = FontWeight.Medium)

@@ -11,8 +11,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.folio.files.BuildConfig
 import com.folio.files.FolioApplication
+import com.folio.files.data.AppFontConfig
+import com.folio.files.data.AppFontPreset
+import com.folio.files.data.AppFontScale
 import com.folio.files.data.AppThemeMode
 import com.folio.files.data.AppThemeStyle
+import com.folio.files.data.CustomFontItem
+import com.folio.files.data.CustomFontManager
 import com.folio.files.data.FinderTagColor
 import com.folio.files.data.FolioChangelog
 import com.folio.files.data.FolioReleaseNote
@@ -187,6 +192,9 @@ data class FileBrowserUiState(
     val viewDensity: ViewDensity = ViewDensity.COMFORTABLE,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    val fontConfig: AppFontConfig = AppFontConfig(),
+    val installedCustomFonts: List<CustomFontItem> = emptyList(),
+    val showFontStudioSheet: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val selectionAnchorPath: String? = null,
     val isRangePickMode: Boolean = false,
@@ -308,6 +316,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val density = prefs.loadViewDensity()
         val theme = prefs.loadThemeMode()
         val themeStyle = prefs.loadThemeStyle()
+        val fontConfig = prefs.loadFontConfig()
         val customFavs = prefs.loadCustomFavorites()
         val mediaBehavior = prefs.loadMediaOpenBehavior()
         val autoCheckUpdates = prefs.loadAutoCheckUpdates()
@@ -337,6 +346,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             viewDensity = density,
             themeMode = theme,
             themeStyle = themeStyle,
+            fontConfig = fontConfig,
             mediaOpenBehavior = mediaBehavior,
             changelogDialogNotes = unseenChangelog,
             changelogShowFullHistory = false,
@@ -413,6 +423,26 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             vaultManager.state.collect { vState ->
                 _uiState.update { it.copy(vaultState = vState) }
             }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val fonts = CustomFontManager.listInstalledFonts(app)
+            val currentCfg = _uiState.value.fontConfig
+            val sanitizedCfg = if (
+                currentCfg.preset == AppFontPreset.CUSTOM &&
+                fonts.none { it.filePath == currentCfg.customFontPath }
+            ) {
+                val fallback = currentCfg.copy(preset = AppFontPreset.SYSTEM, customFontPath = null)
+                prefs.saveFontConfig(fallback)
+                fallback
+            } else {
+                // Pre-warm Typeface cache off the main thread for instant first paint
+                if (currentCfg.preset == AppFontPreset.CUSTOM) {
+                    CustomFontManager.loadFontFamily(currentCfg.customFontPath)
+                }
+                currentCfg
+            }
+            _uiState.update { it.copy(installedCustomFonts = fonts, fontConfig = sanitizedCfg) }
         }
 
         viewModelScope.launch {
@@ -2146,6 +2176,121 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     fun setThemeStyle(style: AppThemeStyle) {
         prefs.saveThemeStyle(style)
         _uiState.update { it.copy(themeStyle = style) }
+    }
+
+    fun openFontStudio() {
+        _uiState.update { it.copy(showFontStudioSheet = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val fonts = CustomFontManager.listInstalledFonts(app)
+            _uiState.update { it.copy(installedCustomFonts = fonts) }
+        }
+    }
+
+    fun closeFontStudio() {
+        _uiState.update { it.copy(showFontStudioSheet = false) }
+    }
+
+    fun setFontPreset(preset: AppFontPreset) {
+        val next = _uiState.value.fontConfig.copy(preset = preset)
+        prefs.saveFontConfig(next)
+        _uiState.update { it.copy(fontConfig = next) }
+    }
+
+    fun setFontScale(scale: AppFontScale) {
+        val next = _uiState.value.fontConfig.copy(fontScale = scale)
+        prefs.saveFontConfig(next)
+        _uiState.update { it.copy(fontConfig = next) }
+    }
+
+    fun selectCustomFont(item: CustomFontItem) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { CustomFontManager.loadFontFamily(item.filePath) }
+            if (loaded == null) {
+                _toastEvents.tryEmit("字体文件无法加载，可能已被移除")
+                return@launch
+            }
+            val next = _uiState.value.fontConfig.copy(
+                preset = AppFontPreset.CUSTOM,
+                customFontPath = item.filePath
+            )
+            prefs.saveFontConfig(next)
+            _uiState.update { it.copy(fontConfig = next) }
+            _toastEvents.tryEmit("已切换字体：${item.displayName}")
+        }
+    }
+
+    fun deleteCustomFont(item: CustomFontItem) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { CustomFontManager.deleteCustomFont(item.filePath) }
+            val updatedList = withContext(Dispatchers.IO) { CustomFontManager.listInstalledFonts(app) }
+            val cur = _uiState.value.fontConfig
+            val nextCfg = if (cur.preset == AppFontPreset.CUSTOM && cur.customFontPath == item.filePath) {
+                cur.copy(preset = AppFontPreset.SYSTEM, customFontPath = null).also { prefs.saveFontConfig(it) }
+            } else {
+                cur
+            }
+            _uiState.update { it.copy(installedCustomFonts = updatedList, fontConfig = nextCfg) }
+            _toastEvents.tryEmit("已移除字体：${item.displayName}")
+        }
+    }
+
+    fun importCustomFontUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { CustomFontManager.importFontFromUri(app, uri) }
+            result.fold(
+                onSuccess = { item ->
+                    val updatedList = withContext(Dispatchers.IO) { CustomFontManager.listInstalledFonts(app) }
+                    val next = _uiState.value.fontConfig.copy(
+                        preset = AppFontPreset.CUSTOM,
+                        customFontPath = item.filePath
+                    )
+                    prefs.saveFontConfig(next)
+                    _uiState.update { it.copy(installedCustomFonts = updatedList, fontConfig = next) }
+                    _toastEvents.tryEmit("已导入并应用字体：${item.displayName}")
+                },
+                onFailure = { err ->
+                    _toastEvents.tryEmit(err.message ?: "字体导入失败")
+                }
+            )
+        }
+    }
+
+    fun applyFontFileNode(node: FileNode) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val direct = File(node.path)
+                if (direct.isFile && direct.canRead()) {
+                    CustomFontManager.importFontFromFile(app, direct)
+                } else {
+                    val tempFile = File(app.cacheDir, "import_${System.currentTimeMillis()}_${node.name}")
+                    try {
+                        engine.openInputStream(node.path).getOrThrow().use { input ->
+                            tempFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        CustomFontManager.importFontFromFile(app, tempFile)
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    } finally {
+                        runCatching { tempFile.delete() }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { item ->
+                    val updatedList = withContext(Dispatchers.IO) { CustomFontManager.listInstalledFonts(app) }
+                    val next = _uiState.value.fontConfig.copy(
+                        preset = AppFontPreset.CUSTOM,
+                        customFontPath = item.filePath
+                    )
+                    prefs.saveFontConfig(next)
+                    _uiState.update { it.copy(installedCustomFonts = updatedList, fontConfig = next) }
+                    _toastEvents.tryEmit("已将「${item.displayName}」设为 Folio 应用字体")
+                },
+                onFailure = { err ->
+                    _toastEvents.tryEmit(err.message ?: "无法应用该字体文件")
+                }
+            )
+        }
     }
 
     fun setSearchActive(active: Boolean) {

@@ -48,7 +48,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -838,30 +837,33 @@ private fun TextQuickLook(
     }
 
     if (showDiscardDialog) {
-        AlertDialog(
+        FolioElegantDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = { Text("有未保存的更改", style = MaterialTheme.typography.titleMedium) },
-            text = { Text("关闭前是否保存对「${state.title}」的修改？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+            title = "有未保存的更改",
+            subtitle = state.title,
+            icon = Icons.Rounded.Edit,
+            iconTint = palette.warning,
+            content = {
+                Text(
+                    text = "关闭前是否保存对「${state.title}」的修改？",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            actions = {
+                FolioDialogActionBar(
+                    dismissLabel = "放弃修改",
+                    confirmLabel = "保存并关闭",
+                    onDismiss = {
+                        showDiscardDialog = false
+                        onClose()
+                    },
+                    onConfirm = {
                         showDiscardDialog = false
                         onSave(draftText)
                         onClose()
                     }
-                ) {
-                    Text("保存并关闭", color = palette.accent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showDiscardDialog = false
-                        onClose()
-                    }
-                ) {
-                    Text("放弃修改", color = palette.danger)
-                }
+                )
             }
         )
     }

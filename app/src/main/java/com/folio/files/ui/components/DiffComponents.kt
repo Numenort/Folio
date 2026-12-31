@@ -23,10 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
@@ -241,7 +241,7 @@ fun FolderDiffOverlay(
                 visibleEntries.isEmpty() -> {
                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = palette.success, modifier = Modifier.size(40.dp))
+                            Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, tint = palette.success, modifier = Modifier.size(40.dp))
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = if (filterTab == DiffFilterTab.DIFF_ONLY) "上下两个目录内容完全一致" else "该分类下暂无项目",
