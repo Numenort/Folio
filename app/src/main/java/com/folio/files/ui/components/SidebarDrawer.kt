@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,6 +102,8 @@ fun SidebarDrawer(
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onThemeStyleSelected: (AppThemeStyle) -> Unit = {},
     onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
+    latestUpdateTag: String? = null,
+    onOpenAppUpdates: () -> Unit = {},
     onOpenChangelog: () -> Unit = {}
 ) {
     val palette = FolioThemeTokens.palette
@@ -390,6 +393,55 @@ fun SidebarDrawer(
                 onSelect = onMediaOpenBehaviorSelected
             )
             Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (latestUpdateTag != null) palette.success.copy(alpha = 0.12f)
+                        else palette.surfaceSubtle.copy(alpha = 0.65f)
+                    )
+                    .clickable(onClick = onOpenAppUpdates)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = if (latestUpdateTag != null) palette.success else palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "检查更新 · 版本列表",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (latestUpdateTag != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.success)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "新 $latestUpdateTag",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "GitHub",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

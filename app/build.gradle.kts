@@ -12,8 +12,8 @@ android {
         applicationId = "com.folio.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.9.3"
+        versionCode = 22
+        versionName = "1.9.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

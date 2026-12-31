@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 22,
+            versionName = "1.9.4",
+            title = "应用内 GitHub 版本列表 & 自主选版更新",
+            highlights = listOf(
+                "侧边栏新增「检查更新 · 版本列表」入口：在可访问 GitHub 的外网环境下，可直接拉取 Folio 全部 GitHub Release 正式版列表（自动过滤 Debug 包，仅保留精简签名的 Release APK），无需再手动打开网页翻找安装包",
+                "支持自由浏览与展开任意版本的更新说明、发布日期与包体积，按「全部版本 / 可更新」筛选，自由选择最新版或指定历史版本下载；内置实时下载进度条、网速显示、取消下载、APK 文件头校验与一键唤起系统安装器（授权「安装未知应用」返回后自动继续安装）",
+                "新增「启动时静默检查新版本」开关（有外网且发现新版时仅在顶栏菜单与侧边栏显示绿色微提示，无外网时静默跳过不弹窗打扰），下载后的安装包也支持一键另存到 Download 目录备用"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 21,
             versionName = "1.9.3",
             title = "局域网实时投屏硬编升级：零拷贝 H.264 60FPS · 省流约 90%",

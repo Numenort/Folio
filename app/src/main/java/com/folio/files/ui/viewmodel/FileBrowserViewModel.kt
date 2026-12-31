@@ -65,6 +65,7 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
 import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.AppUpdateUiState
 import com.folio.files.ui.components.FolderDiffUiState
 import com.folio.files.ui.components.FolderSyncDirection
 import com.folio.files.ui.components.PhotoExifSheetState
@@ -72,6 +73,11 @@ import com.folio.files.ui.components.SecondaryPaneState
 import com.folio.files.ui.components.SplitPaneSide
 import com.folio.files.ui.components.TextDiffUiState
 import com.folio.files.ui.components.ZipBrowserUiState
+import com.folio.files.update.ApkInstallerHelper
+import com.folio.files.update.GitHubReleaseItem
+import com.folio.files.update.GitHubUpdateEngine
+import com.folio.files.update.VersionRelation
+import java.util.concurrent.atomic.AtomicBoolean
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
 import com.folio.files.util.PhotoExifHelper
@@ -239,7 +245,8 @@ data class FileBrowserUiState(
     val mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
     val pendingMediaChoiceNode: FileNode? = null,
     val changelogDialogNotes: List<FolioReleaseNote>? = null,
-    val changelogShowFullHistory: Boolean = false
+    val changelogShowFullHistory: Boolean = false,
+    val appUpdateState: AppUpdateUiState = AppUpdateUiState()
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -286,6 +293,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private var analysisJob: Job? = null
     private var insightsJob: Job? = null
     private var zipJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private val updateDownloadCancelled = AtomicBoolean(false)
 
     private val zipEphemeralDir: File
         get() = File(app.cacheDir, "zip_ephemeral")
@@ -297,6 +307,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val themeStyle = prefs.loadThemeStyle()
         val customFavs = prefs.loadCustomFavorites()
         val mediaBehavior = prefs.loadMediaOpenBehavior()
+        val autoCheckUpdates = prefs.loadAutoCheckUpdates()
         val unseenChangelog = FolioChangelog.notesToShowOnLaunch(
             lastSeenVersionCode = prefs.loadLastSeenVersionCode(),
             currentVersionCode = BuildConfig.VERSION_CODE
@@ -326,6 +337,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             mediaOpenBehavior = mediaBehavior,
             changelogDialogNotes = unseenChangelog,
             changelogShowFullHistory = false,
+            appUpdateState = AppUpdateUiState(autoCheckEnabled = autoCheckUpdates),
             shizukuStatus = shizukuController.status.value
         )
 
@@ -414,10 +426,15 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         // Defer PackageManager scan until after initial directory frame has rendered
         viewModelScope.launch {
             cleanupZipEphemeralCache()
+            withContext(Dispatchers.IO) { ApkInstallerHelper.pruneOldCachedApks(app) }
             delay(450L)
             refreshTrashSummary()
             delay(200L)
             storageRepo.warmUpAppLabels()
+            if (autoCheckUpdates) {
+                delay(1800L)
+                checkAppUpdates(silent = true)
+            }
         }
 
         refreshCurrentDirectory(forceReload = true)
@@ -430,6 +447,15 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(hasAllFilesPermission = granted) }
         }
         shizukuController.refreshStateAndBind()
+
+        // If user just returned from Android "Install unknown apps" permission screen, auto-continue install!
+        val upd = _uiState.value.appUpdateState
+        if (upd.needsInstallPermission && upd.readyApkFile?.exists() == true &&
+            ApkInstallerHelper.canRequestPackageInstalls(app)
+        ) {
+            _uiState.update { it.copy(appUpdateState = it.appUpdateState.copy(needsInstallPermission = false)) }
+            installReadyUpdateApk()
+        }
         viewModelScope.launch {
             val (volumes, shortcuts) = storageRepo.refreshVolumesAndShortcuts()
             _uiState.update {
@@ -534,6 +560,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun handleBackPress(): Boolean {
         val state = _uiState.value
+        if (state.appUpdateState.isVisible) {
+            closeAppUpdateOverlay()
+            return true
+        }
         if (state.previewState !is PreviewModalState.None) {
             closePreview()
             return true
@@ -4075,6 +4105,249 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             val filterOk = !hasFilter ||
                 filter.matches(node, tagsMap[PathRouter.normalize(node.path)].orEmpty(), nowMs)
             nameOk && filterOk
+        }
+    }
+
+    // --- In-App GitHub Release Update Manager (Release APKs Only) ---
+
+    fun openAppUpdateOverlay() {
+        val cur = _uiState.value.appUpdateState
+        _uiState.update { it.copy(appUpdateState = cur.copy(isVisible = true)) }
+        if (cur.releases.isEmpty() || cur.errorMessage != null) {
+            checkAppUpdates(silent = false)
+        }
+    }
+
+    fun closeAppUpdateOverlay() {
+        _uiState.update { it.copy(appUpdateState = it.appUpdateState.copy(isVisible = false)) }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.saveAutoCheckUpdates(enabled)
+        _uiState.update { it.copy(appUpdateState = it.appUpdateState.copy(autoCheckEnabled = enabled)) }
+    }
+
+    fun toggleSelectUpdateRelease(tagName: String) {
+        _uiState.update { cur ->
+            val upd = cur.appUpdateState
+            val next = if (upd.selectedTag == tagName) null else tagName
+            cur.copy(appUpdateState = upd.copy(selectedTag = next))
+        }
+    }
+
+    fun checkAppUpdates(silent: Boolean = false) {
+        updateCheckJob?.cancel()
+        if (!silent) {
+            _uiState.update {
+                it.copy(
+                    appUpdateState = it.appUpdateState.copy(
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                )
+            }
+        }
+        updateCheckJob = viewModelScope.launch {
+            val result = GitHubUpdateEngine.fetchReleases(
+                userAgent = "Folio-Android/${BuildConfig.VERSION_NAME}",
+                connectTimeoutMs = if (silent) 5_000 else 9_000,
+                readTimeoutMs = if (silent) 7_000 else 15_000
+            )
+            result.onSuccess { releases ->
+                val newestAvailable = releases.firstOrNull { rel ->
+                    GitHubUpdateEngine.relationToCurrent(rel.versionName, BuildConfig.VERSION_NAME) == VersionRelation.NEWER &&
+                        rel.releaseApk != null &&
+                        !rel.releaseApk.isUnsigned
+                }
+                _uiState.update { cur ->
+                    val prev = cur.appUpdateState
+                    val defaultExpanded = prev.selectedTag
+                        ?.takeIf { sel -> releases.any { it.tagName == sel } }
+                        ?: newestAvailable?.tagName
+                        ?: releases.firstOrNull()?.tagName
+                    cur.copy(
+                        appUpdateState = prev.copy(
+                            isLoading = false,
+                            releases = releases,
+                            latestAvailableRelease = newestAvailable,
+                            selectedTag = defaultExpanded,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    val raw = err.message.orEmpty()
+                    val friendly = when {
+                        raw.contains("HTTP ") || raw.contains("GitHub") -> raw
+                        else -> "连接 GitHub 超时或失败，请确认设备已开启可访问 GitHub 的外网环境。（$raw）"
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            appUpdateState = cur.appUpdateState.copy(
+                                isLoading = false,
+                                errorMessage = friendly
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadReleaseUpdate(release: GitHubReleaseItem) {
+        val asset = release.releaseApk
+        if (asset == null) {
+            emitToast("该版本暂未提供 Release 安装包")
+            return
+        }
+        if (asset.isUnsigned) {
+            emitToast("该版本仅为未签名包，无法直接安装")
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateDownloadCancelled.set(false)
+        val relation = GitHubUpdateEngine.relationToCurrent(release.versionName, BuildConfig.VERSION_NAME)
+        val isOlder = relation == VersionRelation.OLDER
+        val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val targetFile = File(ApkInstallerHelper.updateCacheDir(app), "Folio_${safeTag}_${asset.name}")
+
+        _uiState.update { cur ->
+            cur.copy(
+                appUpdateState = cur.appUpdateState.copy(
+                    downloadingTag = release.tagName,
+                    downloadingFileName = asset.name,
+                    downloadedBytes = 0L,
+                    totalBytes = asset.sizeBytes,
+                    speedBytesPerSec = 0L,
+                    readyApkFile = null,
+                    readyApkTag = null,
+                    readyApkFileName = null,
+                    readyApkIsOlder = isOlder,
+                    needsInstallPermission = false,
+                    errorMessage = null
+                )
+            )
+        }
+
+        updateDownloadJob = viewModelScope.launch {
+            val result = GitHubUpdateEngine.downloadApk(
+                url = asset.downloadUrl,
+                targetFile = targetFile,
+                expectedSize = asset.sizeBytes,
+                userAgent = "Folio-Android/${BuildConfig.VERSION_NAME}",
+                isCancelled = { updateDownloadCancelled.get() },
+                onProgress = { dl, total, bps ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            appUpdateState = cur.appUpdateState.copy(
+                                downloadedBytes = dl,
+                                totalBytes = total,
+                                speedBytesPerSec = bps
+                            )
+                        )
+                    }
+                }
+            )
+            result.onSuccess { apkFile ->
+                val canInstall = ApkInstallerHelper.canRequestPackageInstalls(app)
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdateState = cur.appUpdateState.copy(
+                            downloadingTag = null,
+                            downloadingFileName = null,
+                            speedBytesPerSec = 0L,
+                            readyApkFile = apkFile,
+                            readyApkTag = release.tagName,
+                            readyApkFileName = asset.name,
+                            readyApkIsOlder = isOlder,
+                            needsInstallPermission = !isOlder && !canInstall
+                        )
+                    )
+                }
+                if (isOlder) {
+                    emitToast("已下载 ${release.tagName}，降级请先保存安装包并卸载当前版本")
+                } else if (canInstall) {
+                    installReadyUpdateApk()
+                } else {
+                    emitToast("下载完成，请允许 Folio「安装未知应用」权限")
+                }
+            }.onFailure { err ->
+                val wasCancelled = updateDownloadCancelled.get()
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdateState = cur.appUpdateState.copy(
+                            downloadingTag = null,
+                            downloadingFileName = null,
+                            speedBytesPerSec = 0L
+                        )
+                    )
+                }
+                if (wasCancelled) {
+                    emitToast("已取消下载")
+                } else {
+                    emitToast(err.message ?: "下载安装包失败，请检查外网连接")
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadCancelled.set(true)
+        updateDownloadJob?.cancel()
+        _uiState.update { cur ->
+            cur.copy(
+                appUpdateState = cur.appUpdateState.copy(
+                    downloadingTag = null,
+                    downloadingFileName = null,
+                    speedBytesPerSec = 0L
+                )
+            )
+        }
+    }
+
+    fun installReadyUpdateApk() {
+        val upd = _uiState.value.appUpdateState
+        val file = upd.readyApkFile ?: return
+        if (!file.exists()) {
+            emitToast("安装包已失效，请重新下载")
+            _uiState.update { it.copy(appUpdateState = it.appUpdateState.copy(readyApkFile = null)) }
+            return
+        }
+        if (!ApkInstallerHelper.canRequestPackageInstalls(app)) {
+            _uiState.update { it.copy(appUpdateState = it.appUpdateState.copy(needsInstallPermission = true)) }
+            openInstallPermissionSettings()
+            return
+        }
+        ApkInstallerHelper.launchApkInstall(app, file).onFailure { err ->
+            emitToast("无法启动安装器：${err.message ?: "未知错误"}")
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        ApkInstallerHelper.openUnknownSourcesSettings(app).onFailure {
+            emitToast("无法打开安装权限设置，请在系统设置中手动开启")
+        }
+    }
+
+    fun saveReadyUpdateApkToDownloads() {
+        val upd = _uiState.value.appUpdateState
+        val file = upd.readyApkFile ?: return
+        val tag = upd.readyApkTag.orEmpty().ifBlank { "update" }
+        val baseName = upd.readyApkFileName ?: "Folio-release.apk"
+        val outName = if (baseName.contains(tag, ignoreCase = true)) baseName else "Folio-$tag-$baseName"
+        viewModelScope.launch {
+            ApkInstallerHelper.copyApkToDownloads(file, outName).onSuccess { saved ->
+                emitToast("已保存到 Download/${saved.name}")
+            }.onFailure { err ->
+                emitToast("保存失败：${err.message ?: "请检查存储权限"}")
+            }
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        ApkInstallerHelper.openUrlInBrowser(app, url).onFailure {
+            emitToast("未找到可用浏览器")
         }
     }
 

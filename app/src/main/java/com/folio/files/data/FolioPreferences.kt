@@ -136,6 +136,14 @@ class FolioPreferences(context: Context) {
         prefs.edit().putString(KEY_MEDIA_OPEN_BEHAVIOR, behavior.name).apply()
     }
 
+    fun loadAutoCheckUpdates(): Boolean {
+        return prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+    }
+
+    fun saveAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+    }
+
     companion object {
         private const val KEY_SORT_FIELD = "sort_field"
         private const val KEY_SORT_DIR = "sort_dir"
@@ -147,5 +155,6 @@ class FolioPreferences(context: Context) {
         private const val KEY_FAVORITES = "custom_favorites"
         private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
         private const val KEY_MEDIA_OPEN_BEHAVIOR = "media_open_behavior"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
     }
 }

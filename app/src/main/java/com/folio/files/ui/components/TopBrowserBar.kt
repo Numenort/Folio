@@ -99,6 +99,7 @@ fun TopBrowserBar(
     isSplitPaneMode: Boolean = false,
     activeTagTitle: String? = null,
     isLanServerRunning: Boolean = false,
+    hasAppUpdate: Boolean = false,
     onOpenDrawer: () -> Unit,
     onOpenLanTransfer: () -> Unit = {},
     onToggleSplitPane: () -> Unit = {},
@@ -171,11 +172,22 @@ fun TopBrowserBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "打开侧边栏",
-                        tint = palette.textPrimary
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "打开侧边栏",
+                            tint = palette.textPrimary
+                        )
+                        if (hasAppUpdate) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.success)
+                            )
+                        }
+                    }
                 }
 
                 // Active folder title + count

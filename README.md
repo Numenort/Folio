@@ -50,11 +50,15 @@
 ### 7. 高刷流畅与主题定制
 - 自适应 **60–144Hz 高刷新率**，扁平化列表绘制与内置 ART Baseline Profile。
 - **6 款主题风格**（默认 + 圣诞 / 春 / 夏 / 秋 / 冬）与 **4 种明暗外观**（跟随系统 / 浅色 / 深色 / 纯黑 OLED）彻底解耦，提供 **18 套配色** 及纯 Canvas 手绘节日/四季矢量点缀。
-- 版本升级首次打开自动展示 **功能更新日志**，侧边栏可随时回看历史版本。
+- 版本升级首次打开自动展示 **功能更新日志**，侧边栏可随时回看历史版本，并内置 **GitHub Release 应用内选版更新器**（需外网环境，仅拉取 Release 正式版 APK，支持自主选择版本、带进度下载与一键唤起系统安装）。
 
 ---
 
 ## 版本更新历史（Changelog）
+
+### v1.9.4
+- **应用内 GitHub 版本列表与自主选版更新**：侧边栏新增「检查更新 · 版本列表」（需可访问 GitHub 的外网环境），支持拉取全部 GitHub Release 列表并自动过滤 Debug 包、仅保留签名的 Release 正式版 APK；可展开查看任意版本说明、自由选择目标版本、实时显示下载进度/网速、校验 APK 文件头并直接唤起系统安装器（授权未知来源返回后自动继续安装），亦支持另存到 `Download` 与开关「启动时静默检查新版本」。
+- **GitHub Release 产物精简**：标签发布工作流收敛为仅上传 Release 正式版 APK，保持 Release 页面简洁。
 
 ### v1.9.3
 - **局域网实时投屏硬编全面升级**：重构为 `VirtualDisplay → MediaCodec 硬件 H.264 零拷贝编码 → 纯原生流式 fMP4 封装（/api/screen/h264）→ 浏览器 MSE 硬件解码` 架构，1080p 默认 **60 FPS / 4 Mbps** 丝滑流畅，平均传输包体积与带宽相比 MJPEG 降低约 **85%–95%**，静止画面仅消耗几十 KB/s，且保留 MJPEG 手动/自动兼容降级。
@@ -125,7 +129,7 @@
 
 本仓库已配置 [Android CI Build](.github/workflows/android-build.yml)：
 
-- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 26 个套件 / 76 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
+- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 27 个套件 / 79 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
 - 在 GitHub 仓库的 **Actions → 对应构建记录 → Artifacts** 中可直接下载 `Folio-APK-<run_number>`。
 - 推送版本标签（例如 `git tag v1.9.1 && git push origin v1.9.1`）时，会自动创建 **GitHub Release** 并附上签名 APK。
 - 如需自动产出已签名的 Release APK，可在仓库 `Settings → Secrets and variables → Actions` 中配置以下 4 个 Secret：

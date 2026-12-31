@@ -46,6 +46,7 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.ui.components.AnalyticsSubTab
 import com.folio.files.ui.components.AnalyticsTabStrip
 import com.folio.files.ui.components.AppSafPickerSheet
+import com.folio.files.ui.components.AppUpdateOverlay
 import com.folio.files.ui.components.ArchivePasswordDialog
 import com.folio.files.ui.components.BatchRenameSheet
 import com.folio.files.ui.components.ChangelogDialog
@@ -327,6 +328,7 @@ private fun FolioBrowserScreen(
     }
 
     val canHandleBack = drawerState.isOpen ||
+        state.appUpdateState.isVisible ||
         state.previewState !is PreviewModalState.None ||
         state.isTabSwitcherVisible ||
         state.textDiffState != null ||
@@ -355,7 +357,8 @@ private fun FolioBrowserScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = state.previewState is PreviewModalState.None &&
+        gesturesEnabled = !state.appUpdateState.isVisible &&
+            state.previewState is PreviewModalState.None &&
             !state.isTabSwitcherVisible &&
             state.zipBrowserState == null &&
             !state.showLanTransferOverlay,
@@ -422,6 +425,11 @@ private fun FolioBrowserScreen(
                 onThemeModeSelected = viewModel::setThemeMode,
                 onThemeStyleSelected = viewModel::setThemeStyle,
                 onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
+                latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
+                onOpenAppUpdates = {
+                    viewModel.openAppUpdateOverlay()
+                    scope.launch { drawerState.close() }
+                },
                 onOpenChangelog = {
                     viewModel.openChangelogHistory()
                     scope.launch { drawerState.close() }
@@ -464,6 +472,7 @@ private fun FolioBrowserScreen(
                         isSplitPaneMode = state.isSplitPaneMode,
                         activeTagTitle = state.activeTagView?.label,
                         isLanServerRunning = state.lanServerState.isRunning,
+                        hasAppUpdate = state.appUpdateState.hasUpdateBadge,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
                         onToggleSplitPane = viewModel::toggleSplitPaneMode,
@@ -865,6 +874,23 @@ private fun FolioBrowserScreen(
                 onLoadMoreText = viewModel::loadMoreTextPreview,
                 onSaveText = viewModel::saveTextFile
             )
+
+            // In-App GitHub Release Update Manager Overlay (Release APKs only)
+            if (state.appUpdateState.isVisible) {
+                AppUpdateOverlay(
+                    state = state.appUpdateState,
+                    onRefresh = { viewModel.checkAppUpdates(silent = false) },
+                    onToggleAutoCheck = viewModel::setAutoCheckUpdates,
+                    onSelectRelease = viewModel::toggleSelectUpdateRelease,
+                    onDownloadRelease = viewModel::downloadReleaseUpdate,
+                    onCancelDownload = viewModel::cancelUpdateDownload,
+                    onInstallReadyApk = viewModel::installReadyUpdateApk,
+                    onSaveReadyApkToDownloads = viewModel::saveReadyUpdateApkToDownloads,
+                    onOpenInstallPermissionSettings = viewModel::openInstallPermissionSettings,
+                    onOpenInBrowser = viewModel::openExternalUrl,
+                    onDismiss = viewModel::closeAppUpdateOverlay
+                )
+            }
         }
     }
 
