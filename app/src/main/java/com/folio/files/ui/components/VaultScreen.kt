@@ -46,11 +46,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.os.CancellationSignal
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,11 +101,11 @@ fun VaultScreen(
             isBusy = state.isBusy,
             error = state.error,
             onUnlockWithPin = onUnlockWithPin,
-            onPromptBiometric = {
+            onPromptBiometric = { onBioError ->
                 VaultBiometricHelper.authenticate(
                     context = context,
                     onSuccess = onUnlockWithBiometric,
-                    onError = {}
+                    onError = onBioError
                 )
             },
             modifier = modifier
@@ -240,14 +242,29 @@ private fun VaultLockedView(
     isBusy: Boolean,
     error: String?,
     onUnlockWithPin: (String) -> Unit,
-    onPromptBiometric: () -> Unit,
+    onPromptBiometric: (onBioError: (String) -> Unit) -> CancellationSignal?,
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
     var pin by remember { mutableStateOf("") }
+    var bioError by remember { mutableStateOf<String?>(null) }
+    var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
+
+    fun triggerBiometric() {
+        bioError = null
+        activeSignal?.cancel()
+        activeSignal = onPromptBiometric { msg -> bioError = msg }
+    }
 
     LaunchedEffect(bioEnabled) {
-        if (bioEnabled) onPromptBiometric()
+        if (bioEnabled) triggerBiometric()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeSignal?.cancel()
+            activeSignal = null
+        }
     }
 
     Column(
@@ -255,7 +272,8 @@ private fun VaultLockedView(
             .fillMaxSize()
             .background(palette.canvas)
             .imePadding()
-            .padding(horizontal = 26.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 26.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -276,15 +294,16 @@ private fun VaultLockedView(
         Spacer(Modifier.height(22.dp))
         OutlinedTextField(
             value = pin,
-            onValueChange = { pin = it.take(16) },
+            onValueChange = { pin = it.take(16); bioError = null },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             label = { Text("输入保险箱密码") },
             modifier = Modifier.fillMaxWidth()
         )
-        if (error != null) {
+        val displayError = error ?: bioError
+        if (displayError != null) {
             Spacer(Modifier.height(8.dp))
-            Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            Text(displayError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
         }
         Spacer(Modifier.height(14.dp))
         Button(
@@ -307,7 +326,7 @@ private fun VaultLockedView(
         if (bioEnabled) {
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
-                onClick = onPromptBiometric,
+                onClick = { triggerBiometric() },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
