@@ -91,6 +91,7 @@ class RemoteWebTabPool(
     private val scope: CoroutineScope,
     private val onLaunchFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Unit,
     private val onScreenModalChanged: (tabId: String, active: Boolean) -> Unit,
+    private val onFullscreenChanged: (tabId: String, fullscreen: Boolean) -> Unit,
     private val onDownloadSaved: (destDirPath: String, message: String) -> Unit,
     private val onToast: (String) -> Unit
 ) {
@@ -168,6 +169,15 @@ class RemoteWebTabPool(
         }
     }
 
+    fun exitFullscreen(tabId: String) {
+        onFullscreenChanged(tabId, false)
+        val wv = webViews[tabId] ?: return
+        wv.evaluateJavascript(
+            "(function(){ if (typeof window.__folioExitScreenFullscreen === 'function') window.__folioExitScreenFullscreen(); })()",
+            null
+        )
+    }
+
     fun handleBack(tabId: String, onUnhandled: () -> Unit) {
         val wv = webViews[tabId]
         if (wv == null) {
@@ -195,6 +205,7 @@ class RemoteWebTabPool(
     }
 
     private fun destroyWebView(tabId: String) {
+        onFullscreenChanged(tabId, false)
         loadStates.remove(tabId)
         loadedUrls.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
@@ -234,6 +245,14 @@ class RemoteWebTabPool(
                 fun onScreenModalChanged(active: Boolean) {
                     scope.launch(Dispatchers.Main) {
                         onScreenModalChanged(tabId, active)
+                        if (!active) onFullscreenChanged(tabId, false)
+                    }
+                }
+
+                @JavascriptInterface
+                fun setFullscreen(enabled: Boolean) {
+                    scope.launch(Dispatchers.Main) {
+                        onFullscreenChanged(tabId, enabled)
                     }
                 }
 
@@ -396,6 +415,7 @@ class RemoteWebTabPool(
 fun rememberRemoteWebTabPool(
     onLaunchFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Unit,
     onScreenModalChanged: (tabId: String, active: Boolean) -> Unit,
+    onFullscreenChanged: (tabId: String, fullscreen: Boolean) -> Unit,
     onDownloadSaved: (destDirPath: String, message: String) -> Unit,
     onToast: (String) -> Unit
 ): RemoteWebTabPool {
@@ -405,6 +425,7 @@ fun rememberRemoteWebTabPool(
             scope = scope,
             onLaunchFileChooser = onLaunchFileChooser,
             onScreenModalChanged = onScreenModalChanged,
+            onFullscreenChanged = onFullscreenChanged,
             onDownloadSaved = onDownloadSaved,
             onToast = onToast
         )

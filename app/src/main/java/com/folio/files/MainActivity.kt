@@ -22,20 +22,33 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,7 +60,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.folio.files.engine.TrashedItem
 import com.folio.files.model.DirectoryAccessState
@@ -436,9 +453,11 @@ private fun FolioBrowserScreen(
             !state.isSplitPaneMode &&
             state.activeTagView == null
     }
+    val isImmersiveRemote = activeRemoteTab != null && state.isRemoteFullscreen
     val remoteWebPool = rememberRemoteWebTabPool(
         onLaunchFileChooser = onLaunchWebFileChooser,
         onScreenModalChanged = viewModel::setRemoteTabScreenActive,
+        onFullscreenChanged = viewModel::setRemoteFullscreen,
         onDownloadSaved = viewModel::onRemoteDownloadSaved,
         onToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
     )
@@ -559,6 +578,7 @@ private fun FolioBrowserScreen(
     val mainScaffold: @Composable () -> Unit = {
         Scaffold(
             topBar = {
+                if (!isImmersiveRemote) {
                 TopBrowserBar(
                     breadcrumbs = state.breadcrumbs,
                     tabs = state.tabs,
@@ -638,6 +658,7 @@ private fun FolioBrowserScreen(
                         onAddTab = { viewModel.openNewTab() },
                         onCancelTransfer = viewModel::cancelActiveTransfer
                     )
+                }
                 },
                 snackbarHost = {
                     SnackbarHost(
@@ -925,6 +946,68 @@ private fun FolioBrowserScreen(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+
+                    // Minimal translucent floating pill in immersive fullscreen mode:
+                    // guarantees 1-tap Exit Fullscreen, Tab Switching, and Jump to Home even at 100% fullscreen!
+                    if (isImmersiveRemote && activeRemoteTab != null) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xD90F172A))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { remoteWebPool.exitFullscreen(activeRemoteTab.id) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FullscreenExit,
+                                    contentDescription = "退出全屏",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("退出全屏", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFF10B981).copy(alpha = 0.24f))
+                                    .clickable { viewModel.toggleTabSwitcher() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "页签 ${state.tabs.size}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF34D399)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { viewModel.switchToLocalHomeTab() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = "切回主页",
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -939,7 +1022,7 @@ private fun FolioBrowserScreen(
         if (adaptive.usePermanentSidebar) {
             Row(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
-                    visible = permanentSidebarExpanded,
+                    visible = permanentSidebarExpanded && !isImmersiveRemote,
                     enter = fadeIn() + expandHorizontally(),
                     exit = fadeOut() + shrinkHorizontally()
                 ) {

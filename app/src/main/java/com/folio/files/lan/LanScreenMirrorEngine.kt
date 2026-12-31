@@ -1075,11 +1075,18 @@ class LanScreenMirrorEngine {
 
     private fun queryDisplayMetrics(context: Context): Triple<Int, Int, Int> {
         val dpi = context.resources.displayMetrics.densityDpi.coerceIn(160, 640)
-        // Prefer DisplayManager DEFAULT_DISPLAY mode + live rotation so OEM Application-context
-        // WindowMetrics never return stale portrait/landscape bounds during video rotation!
+        // Prefer DisplayManager DEFAULT_DISPLAY.getRealMetrics() first: on Android 8-15 phones AND
+        // natural-landscape tablets, DisplayInfo.logicalWidth/Height ALREADY reflect the live
+        // display rotation without stale Application-context bounds or double-swap bugs!
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
         if (display != null) {
+            val realDm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(realDm)
+            if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
+                return Triple(realDm.widthPixels.coerceAtLeast(360), realDm.heightPixels.coerceAtLeast(360), dpi)
+            }
             val mode = runCatching { display.mode }.getOrNull()
             if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
                 val (w, h) = resolveRotatedDisplayDimensions(
@@ -1088,12 +1095,6 @@ class LanScreenMirrorEngine {
                     rotation = display.rotation
                 )
                 return Triple(w.coerceAtLeast(360), h.coerceAtLeast(360), dpi)
-            }
-            val realDm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            display.getRealMetrics(realDm)
-            if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
-                return Triple(realDm.widthPixels.coerceAtLeast(360), realDm.heightPixels.coerceAtLeast(360), dpi)
             }
         }
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager

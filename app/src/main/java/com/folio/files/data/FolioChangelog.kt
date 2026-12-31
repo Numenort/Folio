@@ -18,6 +18,17 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 29,
+            versionName = "1.12.1",
+            title = "修复平板/手机投屏画面比例与全屏 · 元信息改为点击展开",
+            highlights = listOf(
+                "彻底修复「平板端显示手机画面极小」的问题：解除投屏弹窗继承的 420px 宽度上限，平板/手机全宽铺满，手机画面可视面积放大 3 倍以上",
+                "视频流元信息与画质参数全面改为「点击按需展开」：默认收起为顶栏左上角紧凑状态胶囊（如 60fps · 详情 ▾），点击后以悬浮面板展开编码/分辨率/帧率/码率与 9 项实时监控指标，平时零占屏",
+                "修复「点全屏无用」：接入原生 Folio 全屏沉浸模式，平板/手机点「全屏」自动隐藏常驻侧边栏与顶栏铺满整个屏幕，右上角保留极简半透明浮标支持一键退出全屏、切标签页与回主页",
+                "修复「手机端显示平板画面不全」：消除投屏容器外边距溢出裁切，并优先使用 DisplayManager 实时逻辑分辨率（getRealMetrics）避免原生横屏平板二次旋转错位"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 28,
             versionName = "1.12.0",
             title = "内置扫码连设备 · 安卓互连控屏标签页 · 修复横屏切竖屏黑屏",

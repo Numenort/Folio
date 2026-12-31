@@ -237,6 +237,7 @@ data class FileBrowserUiState(
     val isLoadingTrash: Boolean = false,
     val showLanTransferOverlay: Boolean = false,
     val showQrScannerOverlay: Boolean = false,
+    val isRemoteFullscreen: Boolean = false,
     val lanServerState: LanServerState = LanServerState(),
     val screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
     val remoteControlEnabled: Boolean = true,
@@ -833,8 +834,21 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     if (t.id == tabId && t.isRemoteScreenActive != active) {
                         t.copy(isRemoteScreenActive = active)
                     } else t
-                }
+                },
+                isRemoteFullscreen = if (!active && cur.activeTabId == tabId) false else cur.isRemoteFullscreen
             )
+        }
+    }
+
+    fun setRemoteFullscreen(tabId: String, fullscreen: Boolean) {
+        _uiState.update { cur ->
+            if (!fullscreen) {
+                cur.copy(isRemoteFullscreen = false)
+            } else if (cur.activeTabId == tabId) {
+                cur.copy(isRemoteFullscreen = true)
+            } else {
+                cur
+            }
         }
     }
 
@@ -941,6 +955,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 tabs = it.tabs.map { t -> if (t.id == tabId) t.copy(lastVisitedMs = now) else t },
                 activeTabId = targetTab.id,
                 isTabSwitcherVisible = false,
+                isRemoteFullscreen = false,
                 currentPath = if (targetTab.isRemoteWebTab) it.currentPath else targetTab.currentPath,
                 breadcrumbs = if (targetTab.isRemoteWebTab) it.breadcrumbs else PathRouter.buildBreadcrumbs(targetTab.currentPath, it.volumes),
                 selectedPaths = emptySet(),
@@ -980,6 +995,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 tabs = remaining,
                 activeTabId = nextActive.id,
+                isRemoteFullscreen = if (wasActive) false else it.isRemoteFullscreen,
                 currentPath = if (nextActive.isRemoteWebTab) it.currentPath else nextActive.currentPath,
                 breadcrumbs = if (nextActive.isRemoteWebTab) it.breadcrumbs else PathRouter.buildBreadcrumbs(nextActive.currentPath, it.volumes),
                 selectedPaths = emptySet()
