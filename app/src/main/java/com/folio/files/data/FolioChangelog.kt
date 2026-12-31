@@ -18,6 +18,15 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 31,
+            versionName = "1.12.3",
+            title = "局域网远程标签页同步深色/纯黑主题 · 修复展开侧边栏后点击右侧无法关闭",
+            highlights = listOf(
+                "修复深色 / 纯黑 OLED / 主题配色对扫码连接的局域网远程标签页不生效的问题：WebView 首帧渲染与主题切换时实时同步 Folio 当前全套色板与 color-scheme（兼容新旧版本对端设备，零白屏闪烁）",
+                "修复在局域网远程标签页点击左上角展开侧边栏后，点击右侧空白遮罩无法收起侧边栏的 Bug（抽屉关闭时依然防控屏左滑误触，展开后点击右侧遮罩或左滑即可流畅关闭）"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 30,
             versionName = "1.12.2",
             title = "远程操控一键直达授权界面（Shizuku / 无障碍 / 解锁受限设置）",

@@ -36,8 +36,8 @@ class FolioChangelogTest {
         assertEquals(1, fromZero.size)
         assertEquals(latest.versionCode, fromZero.first().versionCode)
 
-        // Skipping multiple versions (e.g. from v1.6.2 (11) -> v1.12.2 (30)) -> shows all missed versions newest-first
-        val multiJump = FolioChangelog.notesToShowOnLaunch(11, 30)
-        assertEquals(listOf(30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12), multiJump.map { it.versionCode })
+        // Skipping multiple versions (e.g. from v1.6.2 (11) -> v1.12.3 (31)) -> shows all missed versions newest-first
+        val multiJump = FolioChangelog.notesToShowOnLaunch(11, 31)
+        assertEquals(listOf(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12), multiJump.map { it.versionCode })
     }
 }

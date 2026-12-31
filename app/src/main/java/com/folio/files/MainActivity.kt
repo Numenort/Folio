@@ -1080,13 +1080,19 @@ private fun FolioBrowserScreen(
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !state.showQrScannerOverlay &&
-                    activeRemoteTab == null &&
-                    !state.appUpdateState.isVisible &&
-                    state.previewState is PreviewModalState.None &&
-                    !state.isTabSwitcherVisible &&
-                    state.zipBrowserState == null &&
-                    !state.showLanTransferOverlay,
+                // Keep left-edge swipe disabled while controlling a remote screen so swipes don't open
+                // the drawer accidentally, BUT re-enable once the drawer is open so tapping the right-side
+                // dimmed scrim or swiping left always closes the drawer!
+                gesturesEnabled = drawerState.isOpen ||
+                    drawerState.targetValue == DrawerValue.Open || (
+                    !state.showQrScannerOverlay &&
+                        activeRemoteTab == null &&
+                        !state.appUpdateState.isVisible &&
+                        state.previewState is PreviewModalState.None &&
+                        !state.isTabSwitcherVisible &&
+                        state.zipBrowserState == null &&
+                        !state.showLanTransferOverlay
+                    ),
                 drawerContent = {
                     SidebarDrawer(
                         currentPath = state.currentPath,

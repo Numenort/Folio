@@ -57,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.folio.files.BuildConfig
 import com.folio.files.engine.PathRouter
 import com.folio.files.model.BrowserTab
+import com.folio.files.ui.theme.FolioPalette
 import com.folio.files.ui.theme.FolioThemeTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +101,72 @@ class RemoteWebTabPool(
     private var hostLayout: FrameLayout? = null
     private val webViews = LinkedHashMap<String, WebView>()
     private val loadedUrls = HashMap<String, String>()
+    private var currentPalette: FolioPalette? = null
     val loadStates = mutableStateMapOf<String, RemoteTabLoadState>()
+
+    fun applyTheme(palette: FolioPalette) {
+        if (currentPalette == palette) return
+        currentPalette = palette
+        webViews.values.forEach { wv -> injectPaletteIntoWebView(wv, palette) }
+    }
+
+    private fun injectPaletteIntoWebView(wv: WebView, palette: FolioPalette) {
+        val isDark = palette.canvas.luminance() < 0.2f
+        val isOled = isDark && palette.canvas == Color.Black
+        val mode = when {
+            isOled -> "oled"
+            isDark -> "dark"
+            else -> "light"
+        }
+        wv.setBackgroundColor(palette.canvas.toArgb())
+        val bg = palette.canvas.toCssHex()
+        val surface = palette.surfaceElevated.toCssHex()
+        val subtle = palette.surfaceSubtle.toCssHex()
+        val hover = if (isDark) palette.surfaceSubtle.toCssHex() else palette.canvas.toCssHex()
+        val text = palette.textPrimary.toCssHex()
+        val text2 = palette.textSecondary.toCssHex()
+        val muted = palette.textMuted.toCssHex()
+        val border = palette.hairline.toCssHex()
+        val accent = palette.accent.toCssHex()
+        val accentSoft = palette.accentSoft.toCssHex()
+        val danger = palette.danger.toCssHex()
+        val success = palette.success.toCssHex()
+        val warn = palette.warning.toCssHex()
+        val scheme = if (isDark) "dark" else "light"
+        val shadow = if (isDark) "0 12px 32px rgba(0,0,0,0.45)" else "0 8px 28px rgba(15,23,42,0.07)"
+        val cardShadow = if (isDark) "0 2px 12px rgba(0,0,0,0.3)" else "0 2px 10px rgba(15,23,42,0.05)"
+        val js = """
+            (function(){
+              var r = document.documentElement;
+              if (!r) return;
+              r.setAttribute('data-theme', '$mode');
+              r.style.colorScheme = '$scheme';
+              var s = r.style;
+              s.setProperty('--bg', '$bg');
+              s.setProperty('--surface', '$surface');
+              s.setProperty('--surface-hover', '$hover');
+              s.setProperty('--subtle', '$subtle');
+              s.setProperty('--text', '$text');
+              s.setProperty('--text-2', '$text2');
+              s.setProperty('--muted', '$muted');
+              s.setProperty('--border', '$border');
+              s.setProperty('--accent', '$accent');
+              s.setProperty('--accent-soft', '$accentSoft');
+              s.setProperty('--accent-ring', '$accent');
+              s.setProperty('--danger', '$danger');
+              s.setProperty('--success', '$success');
+              s.setProperty('--warn', '$warn');
+              s.setProperty('--shadow', '$shadow');
+              s.setProperty('--card-shadow', '$cardShadow');
+            })();
+        """.trimIndent()
+        runCatching { wv.evaluateJavascript(js, null) }
+    }
+
+    private fun Color.toCssHex(): String {
+        val argb = this.toArgb()
+        return String.format("#%06X", argb and 0xFFFFFF)
+    }
 
     fun attachHost(frameLayout: FrameLayout) {
         if (hostLayout === frameLayout) return
@@ -222,6 +290,7 @@ class RemoteWebTabPool(
     private fun createConfiguredWebView(context: Context, tabId: String, initialUrl: String): WebView {
         loadStates[tabId] = RemoteTabLoadState(progress = 10, isLoading = true, errorMessage = null)
         val wv = WebView(context)
+        currentPalette?.let { wv.setBackgroundColor(it.canvas.toArgb()) }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
 
@@ -295,7 +364,16 @@ class RemoteWebTabPool(
                 loadStates[tabId] = RemoteTabLoadState(progress = 18, isLoading = true, errorMessage = null)
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                if (view != null) {
+                    currentPalette?.let { injectPaletteIntoWebView(view, it) }
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (view != null) {
+                    currentPalette?.let { injectPaletteIntoWebView(view, it) }
+                }
                 val cur = loadStates[tabId]
                 if (cur?.errorMessage == null) {
                     loadStates[tabId] = RemoteTabLoadState(progress = 100, isLoading = false, errorMessage = null)
@@ -454,6 +532,7 @@ fun RemoteWebTabHostLayer(
     val palette = FolioThemeTokens.palette
     val activeId = activeRemoteTab?.id
     val loadState = activeId?.let { pool.loadStates[it] }
+    pool.applyTheme(palette)
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
