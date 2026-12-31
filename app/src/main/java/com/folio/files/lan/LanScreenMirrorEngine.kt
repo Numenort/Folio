@@ -196,9 +196,28 @@ class LanScreenMirrorEngine {
 
     private var currentCaptureW: Int = 0
     private var currentCaptureH: Int = 0
+    @Volatile
+    private var realDisplayW: Int = 0
+    @Volatile
+    private var realDisplayH: Int = 0
     private var currentDpi: Int = 320
 
     val isSharing: Boolean get() = sharing.get()
+
+    fun getDisplayDimensions(): Pair<Int, Int> {
+        val rw = realDisplayW
+        val rh = realDisplayH
+        if (rw > 0 && rh > 0) return rw to rh
+        val ctx = appContext
+        if (ctx != null) {
+            val (w, h, _) = queryDisplayMetrics(ctx)
+            realDisplayW = w
+            realDisplayH = h
+            return w to h
+        }
+        val s = _stats.value
+        return if (s.width > 0 && s.height > 0) s.width to s.height else 1080 to 2400
+    }
 
     fun getLatestFrame(): EncodedScreenFrame? = latestFrame
 
@@ -230,6 +249,8 @@ class LanScreenMirrorEngine {
         )
 
         val (rawW, rawH, dpi) = queryDisplayMetrics(context)
+        realDisplayW = rawW
+        realDisplayH = rawH
         currentDpi = dpi
         val (capW, capH) = computeCaptureDimensions(rawW, rawH, resolutionPreset)
         currentCaptureW = capW
@@ -326,6 +347,12 @@ class LanScreenMirrorEngine {
         }
 
         if (!sharing.get()) return
+
+        if (codecChanged) {
+            // Wake active viewers immediately so old MJPEG / H.264 streams exit cleanly without leaking viewerCount
+            synchronized(frameLock) { frameLock.notifyAll() }
+            synchronized(h264Lock) { h264Lock.notifyAll() }
+        }
 
         // Live hot bitrate adjustment on hardware H.264 encoder with ZERO stream interruption!
         if (bitrateChanged && !resChanged && !fpsChanged && !codecChanged && nextCodec == ScreenStreamCodecMode.H264) {
@@ -883,6 +910,8 @@ class LanScreenMirrorEngine {
         val ctx = appContext ?: return
         if (!sharing.get()) return
         val (rawW, rawH, dpi) = queryDisplayMetrics(ctx)
+        realDisplayW = rawW
+        realDisplayH = rawH
         val (capW, capH) = computeCaptureDimensions(rawW, rawH, resolutionPreset)
         if (capW != currentCaptureW || capH != currentCaptureH) {
             currentDpi = dpi
@@ -895,6 +924,8 @@ class LanScreenMirrorEngine {
         val handler = controlHandler ?: return
         if (!sharing.get()) return
         val (rawW, rawH, dpi) = queryDisplayMetrics(ctx)
+        realDisplayW = rawW
+        realDisplayH = rawH
         val (capW, capH) = computeCaptureDimensions(rawW, rawH, resolutionPreset)
         synchronized(surfaceLock) {
             val vd = virtualDisplay ?: return

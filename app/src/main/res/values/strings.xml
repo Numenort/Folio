@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Folio</string>
+    <string name="remote_control_accessibility_label">Folio 局域网远程操控</string>
+    <string name="remote_control_accessibility_desc">仅在您主动开启 Folio 局域网实时屏幕共享并允许电脑操控时，用于执行点击、滑动和返回/主页等远程操控手势，平时完全静默不采集任何界面信息。</string>
 </resources>

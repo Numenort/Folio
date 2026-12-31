@@ -788,6 +788,8 @@ private fun FolioBrowserScreen(
                 visible = state.showLanTransferOverlay,
                 serverState = state.lanServerState,
                 screenMirrorStats = state.screenMirrorStats,
+                remoteControlEnabled = state.remoteControlEnabled,
+                remoteControlBackend = state.remoteControlBackend,
                 currentFolderPath = state.currentPath,
                 currentFolderLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
                 primaryRootPath = primaryRootPath,
@@ -809,6 +811,8 @@ private fun FolioBrowserScreen(
                 onRequestStartScreenMirror = onLaunchScreenCapture,
                 onStopScreenMirror = viewModel::stopScreenMirror,
                 onUpdateScreenMirrorConfig = viewModel::updateScreenMirrorConfig,
+                onToggleRemoteControl = viewModel::setLanRemoteControlEnabled,
+                onOpenAccessibilitySettings = viewModel::openRemoteAccessibilitySettings,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
             )
 

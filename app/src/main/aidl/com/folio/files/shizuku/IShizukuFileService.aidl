@@ -22,4 +22,8 @@ interface IShizukuFileService {
     List<ShizukuFileEntry> search(String rootPath, String query, boolean showHidden, int maxResults) = 15;
     ParcelFileDescriptor openDirectoryStream(String path, boolean showHidden) = 16;
     void invalidateSizeCache(String path) = 17;
+    boolean injectTouchEvent(int action, float x, float y) = 18;
+    boolean injectSwipe(float x1, float y1, float x2, float y2, int durationMs) = 19;
+    boolean injectKeyEvent(int keyCode) = 20;
+    boolean runInputCommand(String subcommand, String arg1, String arg2, String arg3, String arg4, String arg5) = 21;
 }

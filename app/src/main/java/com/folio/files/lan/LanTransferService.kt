@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import androidx.exifinterface.media.ExifInterface
 import com.folio.files.FolioApplication
 import com.folio.files.MainActivity
+import com.folio.files.engine.ShizukuController
 import com.folio.files.util.PhotoExifHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,7 @@ import java.util.concurrent.Semaphore
  */
 class LanTransferController(
     private val context: Context,
+    private val shizukuController: ShizukuController,
     private val allowedRootsProvider: () -> List<String>
 ) {
     private val cachedHtml: ByteArray by lazy {
@@ -63,6 +65,12 @@ class LanTransferController(
 
     val screenMirror = LanScreenMirrorEngine()
 
+    val remoteControl = LanRemoteControlEngine(
+        context = context.applicationContext,
+        shizukuServiceProvider = { shizukuController.getService() },
+        displayDimensionsProvider = { screenMirror.getDisplayDimensions() }
+    )
+
     val server: LanWebServer = LanWebServer(
         deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         webHtmlProvider = { cachedHtml },
@@ -71,6 +79,7 @@ class LanTransferController(
         thumbnailProvider = ::generateMediaThumbnail,
         mediaInfoProvider = ::extractMediaInfo,
         screenMirror = screenMirror,
+        remoteControl = remoteControl,
         onAutoIdleStopped = {
             stopScreenMirror()
             thumbCache.evictAll()
@@ -236,6 +245,15 @@ class LanTransferController(
 
     val state: StateFlow<LanServerState> = server.state
     val screenMirrorStats: StateFlow<ScreenMirrorStats> = screenMirror.stats
+    val remoteControlEnabled: StateFlow<Boolean> = remoteControl.enabledFlow
+
+    fun setRemoteControlEnabled(enabled: Boolean) {
+        remoteControl.enabled = enabled
+    }
+
+    fun getRemoteControlBackend(): RemoteControlBackend = remoteControl.activeBackend()
+
+    fun openRemoteAccessibilitySettings(): Boolean = remoteControl.openAccessibilitySettings()
 
     fun startScreenMirror(resultCode: Int, data: Intent) {
         ScreenCaptureService.startProjection(context, resultCode, data)

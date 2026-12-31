@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import com.folio.files.lan.LanServerState
 import com.folio.files.lan.LanTransferDirection
 import com.folio.files.lan.QrCodeGenerator
+import com.folio.files.lan.RemoteControlBackend
 import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.lan.ScreenResolutionPreset
 import com.folio.files.lan.ScreenStreamCodecMode
@@ -87,6 +88,8 @@ fun LanTransferOverlay(
     visible: Boolean,
     serverState: LanServerState,
     screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
+    remoteControlEnabled: Boolean = true,
+    remoteControlBackend: RemoteControlBackend = RemoteControlBackend.NONE,
     currentFolderPath: String,
     currentFolderLabel: String,
     primaryRootPath: String,
@@ -107,6 +110,8 @@ fun LanTransferOverlay(
     onRequestStartScreenMirror: () -> Unit = {},
     onStopScreenMirror: () -> Unit = {},
     onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?, bitrateMbps: Int?, codecId: String?) -> Unit = { _, _, _, _, _ -> },
+    onToggleRemoteControl: (Boolean) -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onCopiedToast: (String) -> Unit
 ) {
     if (!visible) return
@@ -598,6 +603,51 @@ fun LanTransferOverlay(
                                 }
                             }
                         }
+                    }
+
+                    // Remote phone control toggle + live backend status
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceSubtle.copy(alpha = 0.7f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "允许电脑操控手机",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = when {
+                                    serverState.readOnly -> "只读模式下已自动禁用远程操控"
+                                    !remoteControlEnabled -> "已关闭（电脑端仅可观看屏幕）"
+                                    else -> remoteControlBackend.label
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    !remoteControlEnabled || serverState.readOnly -> palette.textMuted
+                                    remoteControlBackend != RemoteControlBackend.NONE -> palette.success
+                                    else -> palette.warning
+                                }
+                            )
+                        }
+                        if (remoteControlEnabled && remoteControlBackend == RemoteControlBackend.NONE) {
+                            TextButton(
+                                onClick = onOpenAccessibilitySettings,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text("开启无障碍", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                            }
+                        }
+                        Switch(
+                            checked = remoteControlEnabled && !serverState.readOnly,
+                            enabled = !serverState.readOnly,
+                            onCheckedChange = onToggleRemoteControl
+                        )
                     }
 
                     Button(

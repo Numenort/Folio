@@ -18,6 +18,17 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 24,
+            versionName = "1.9.6",
+            title = "电脑端实时操控手机 · 仪表盘不遮挡画面 · 修复旋转裁切",
+            highlights = listOf(
+                "局域网实时屏幕新增「电脑操控手机」功能（双后端零 Root）：已开启 Shizuku 时直接通过特权 InputManagerGlobal 毫秒级实时注入，支持鼠标左键点击、长按、50Hz 跟手拖拽滑动、滚轮上下翻页、右键快速返回，以及外侧虚拟按键栏（返回 / 主页 / 多任务 / 下拉通知栏 / 音量± / 电源）与中英文/Emoji 文字输入栏；无 Shizuku 时也支持一键开启内置无障碍触控服务兜底",
+                "重构网页端实时投屏布局，彻底消除遮挡：原悬浮在画面左上角的仪表盘改为顶部独立紧凑状态条，操控栏置于画面外侧（宽屏右侧 / 窄屏底部），1 像素都不遮挡手机画面",
+                "修复 90° / 270° 旋转投屏时画面边缘被截断的问题：改为结合旋转后实际视觉宽高动态计算精确缩放尺寸，横竖旋转均完整铺满、零裁切，且点击操控坐标在任意旋转角度下均像素级精准；手机端同步新增「允许电脑操控手机」安全开关",
+                "修复在手机端来回切换 H.264 / MJPEG 编码模式时，旧 MJPEG 推流连接未及时退出导致「观看人数」与传输计数持续累加的 Bug"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 23,
             versionName = "1.9.5",
             title = "更新源升级为免 API 限流通道（彻底解决 HTTP 403）",

@@ -2,11 +2,18 @@ package com.folio.files.shizuku
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.annotation.Keep
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.lang.reflect.Method
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -28,6 +35,16 @@ class ShizukuFileService : IShizukuFileService.Stub {
 
     private val streamExecutor = Executors.newCachedThreadPool()
     private val subtreeSizeCache = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var activeTouchDownTimeMs = 0L
+
+    @Volatile
+    private var inputInjectorResolved = false
+    @Volatile
+    private var inputManagerInstance: Any? = null
+    @Volatile
+    private var injectInputEventMethod: Method? = null
 
     @Keep
     constructor() : super()
@@ -467,6 +484,164 @@ class ShizukuFileService : IShizukuFileService.Stub {
             "mp3", "wav", "flac", "aac", "ogg", "opus", "m4a",
             "pdf", "apk", "zip", "rar", "7z", "nomedia", "exo", "so", "dex" -> true
             else -> false
+        }
+    }
+
+    // --- Privileged Sub-Millisecond Input Injection (UID 2000, scrcpy-grade) ---
+
+    private fun ensureInputInjector(): Pair<Any, Method>? {
+        if (!inputInjectorResolved) {
+            synchronized(this) {
+                if (!inputInjectorResolved) {
+                    val candidates = listOf(
+                        "android.hardware.input.InputManagerGlobal", // Android 14+ (API 34/35)
+                        "android.hardware.input.InputManager"        // Android 8 - 13
+                    )
+                    for (clsName in candidates) {
+                        try {
+                            val cls = Class.forName(clsName)
+                            val getInst = cls.getMethod("getInstance")
+                            val inst = getInst.invoke(null) ?: continue
+                            val inject = cls.getMethod(
+                                "injectInputEvent",
+                                InputEvent::class.java,
+                                Int::class.javaPrimitiveType
+                            )
+                            inputManagerInstance = inst
+                            injectInputEventMethod = inject
+                            break
+                        } catch (_: Throwable) {
+                            // Try next candidate
+                        }
+                    }
+                    inputInjectorResolved = true
+                }
+            }
+        }
+        val inst = inputManagerInstance ?: return null
+        val method = injectInputEventMethod ?: return null
+        return inst to method
+    }
+
+    private fun dispatchInputEvent(event: InputEvent, mode: Int = 0): Boolean {
+        val (inst, method) = ensureInputInjector() ?: return false
+        return try {
+            (method.invoke(inst, event, mode) as? Boolean) ?: true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun injectTouchEvent(action: Int, x: Float, y: Float): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val downTime = when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                activeTouchDownTimeMs = now
+                now
+            }
+            else -> {
+                val cur = activeTouchDownTimeMs
+                if (cur > 0L && now - cur < 60_000L) cur else now
+            }
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            activeTouchDownTimeMs = 0L
+        }
+        val ev = MotionEvent.obtain(downTime, now, action, x, y, 0)
+        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        return try {
+            dispatchInputEvent(ev, 0)
+        } finally {
+            ev.recycle()
+        }
+    }
+
+    override fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Int): Boolean {
+        val dur = durationMs.coerceIn(30, 2000)
+        if (ensureInputInjector() != null) {
+            val steps = (dur / 12).coerceIn(2, 40)
+            val stepDelay = (dur / steps).toLong().coerceAtLeast(4L)
+            val downTime = SystemClock.uptimeMillis()
+            var ok = true
+            try {
+                val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0)
+                down.source = InputDevice.SOURCE_TOUCHSCREEN
+                ok = dispatchInputEvent(down, 0)
+                down.recycle()
+
+                for (i in 1..steps) {
+                    Thread.sleep(stepDelay)
+                    val t = i.toFloat() / steps.toFloat()
+                    val cx = x1 + (x2 - x1) * t
+                    val cy = y1 + (y2 - y1) * t
+                    val now = SystemClock.uptimeMillis()
+                    val move = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_MOVE, cx, cy, 0)
+                    move.source = InputDevice.SOURCE_TOUCHSCREEN
+                    dispatchInputEvent(move, 0)
+                    move.recycle()
+                }
+
+                val upTime = SystemClock.uptimeMillis()
+                val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x2, y2, 0)
+                up.source = InputDevice.SOURCE_TOUCHSCREEN
+                ok = dispatchInputEvent(up, 0) && ok
+                up.recycle()
+                return ok
+            } catch (_: Throwable) {
+                // Fall through to shell input command
+            }
+        }
+        return runInputCommand(
+            "swipe",
+            x1.toInt().toString(),
+            y1.toInt().toString(),
+            x2.toInt().toString(),
+            y2.toInt().toString(),
+            dur.toString()
+        )
+    }
+
+    override fun injectKeyEvent(keyCode: Int): Boolean {
+        if (ensureInputInjector() != null) {
+            val now = SystemClock.uptimeMillis()
+            val down = KeyEvent(
+                now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
+            )
+            val up = KeyEvent(
+                now, now + 12L, KeyEvent.ACTION_UP, keyCode, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
+            )
+            if (dispatchInputEvent(down, 0) && dispatchInputEvent(up, 0)) {
+                return true
+            }
+        }
+        return runInputCommand("keyevent", keyCode.toString(), "", "", "", "")
+    }
+
+    override fun runInputCommand(
+        subcommand: String,
+        arg1: String,
+        arg2: String,
+        arg3: String,
+        arg4: String,
+        arg5: String
+    ): Boolean {
+        val allowedSub = setOf("tap", "swipe", "keyevent", "text", "roll")
+        if (subcommand !in allowedSub) return false
+        val cmd = ArrayList<String>(8).apply {
+            add("/system/bin/input")
+            add(subcommand)
+            listOf(arg1, arg2, arg3, arg4, arg5).forEach { a ->
+                if (a.isNotEmpty()) add(a)
+            }
+        }
+        return try {
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val finished = proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
+            finished && proc.exitValue() == 0
+        } catch (_: Throwable) {
+            false
         }
     }
 }

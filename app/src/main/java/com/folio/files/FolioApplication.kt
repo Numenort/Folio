@@ -48,7 +48,7 @@ class FolioApplication : Application(), ImageLoaderFactory {
     }
 
     val lanTransferController: LanTransferController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        LanTransferController(this) { storageRepository.getAllowedRootPaths() }
+        LanTransferController(this, shizukuController) { storageRepository.getAllowedRootPaths() }
     }
 
     val tagsStore: FileTagsStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

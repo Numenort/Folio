@@ -474,14 +474,14 @@
   }
   /* Live Screen Mirror Theater Modal */
   .screen-modal {
-    width: min(1180px, 96vw); height: min(92vh, 880px);
+    width: min(1240px, 96vw); height: min(94vh, 920px);
     padding: 0; overflow: hidden; display: flex; flex-direction: column;
     background: #0b0f17; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.12);
   }
   .screen-hdr {
-    padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.1);
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    background: #111827;
+    padding: 9px 14px; border-bottom: 1px solid rgba(255,255,255,0.09);
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    background: #111827; flex-shrink: 0;
   }
   .screen-hdr .select-pill {
     background: #1f2937; color: #f1f5f9; border-color: rgba(255,255,255,0.14);
@@ -491,31 +491,90 @@
   }
   .screen-hdr .btn:hover { background: #374151; }
   .screen-hdr .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .screen-hdr .btn-ctrl-on {
+    background: rgba(16, 185, 129, 0.22); color: #34d399;
+    border-color: rgba(16, 185, 129, 0.55); font-weight: 600;
+  }
+  .screen-hdr .btn-ctrl-on:hover { background: rgba(16, 185, 129, 0.32); }
+  /* Non-overlapping compact telemetry strip outside the screen stage */
+  .screen-hud-bar {
+    padding: 6px 14px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    background: #0d1421; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; flex-shrink: 0;
+  }
+  .screen-hud-bar.hidden { display: none; }
+  .hud-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 7px;
+    background: rgba(30, 41, 59, 0.85); border: 1px solid rgba(255,255,255,0.08);
+    white-space: nowrap;
+  }
+  .hud-chip .k { color: #94a3b8; }
+  .hud-chip .v { color: #38bdf8; font-weight: 700; }
+  .hud-chip .v.ok { color: #4ade80; }
+  .hud-chip .v.warn { color: #fbbf24; }
+  .screen-body {
+    flex: 1; min-height: 0; display: flex; flex-direction: row; overflow: hidden;
+  }
   .screen-stage {
-    position: relative; flex: 1; min-height: 0; overflow: hidden;
+    position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
     display: flex; align-items: center; justify-content: center;
+    padding: 10px;
     background: radial-gradient(circle at center, #141c2b 0%, #070a10 100%);
   }
   .screen-stage img, .screen-stage video {
-    max-width: 100%; max-height: 100%; object-fit: contain;
+    display: block; flex-shrink: 0;
     box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65); border-radius: 10px;
-    transition: transform .18s ease;
-    user-select: none; -webkit-user-drag: none;
+    user-select: none; -webkit-user-drag: none; touch-action: none;
     background: #000;
   }
-  .screen-hud {
-    position: absolute; top: 14px; left: 14px; z-index: 5;
-    background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
-    padding: 9px 13px; font-size: 12px; color: #e2e8f0;
-    display: grid; grid-template-columns: auto auto; gap: 4px 14px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    pointer-events: none;
+  .screen-stage.ctrl-active img, .screen-stage.ctrl-active video {
+    cursor: pointer;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65), 0 0 0 1.5px rgba(52, 211, 153, 0.45);
   }
-  .screen-hud.hidden { display: none; }
-  .screen-hud .k { color: #94a3b8; }
-  .screen-hud .v { color: #38bdf8; font-weight: 700; text-align: right; }
-  .screen-hud .v.ok { color: #4ade80; }
+  .screen-stage.ctrl-dragging img, .screen-stage.ctrl-dragging video { cursor: grabbing; }
+  .touch-ripple {
+    position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px;
+    border-radius: 50%; border: 2px solid #34d399;
+    background: rgba(52, 211, 153, 0.25); pointer-events: none; z-index: 8;
+    animation: touchPop .38s ease-out forwards;
+  }
+  @keyframes touchPop {
+    0% { transform: scale(0.45); opacity: 0.95; }
+    100% { transform: scale(1.65); opacity: 0; }
+  }
+  /* External virtual phone control dock (never covers video!) */
+  .screen-ctrl-dock {
+    width: 72px; flex-shrink: 0; background: #0f1623;
+    border-left: 1px solid rgba(255,255,255,0.09);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px; padding: 10px 6px; overflow-y: auto;
+  }
+  .screen-ctrl-dock.hidden { display: none; }
+  .dock-btn {
+    width: 58px; padding: 7px 4px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.1); background: #1a2335; color: #e2e8f0;
+    cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font-size: 10.5px; transition: all .12s;
+  }
+  .dock-btn svg { width: 17px; height: 17px; }
+  .dock-btn:hover { background: #26334c; border-color: rgba(56, 189, 248, 0.5); color: #fff; }
+  .dock-btn:active { transform: scale(0.95); }
+  .dock-btn.active { background: rgba(16, 185, 129, 0.22); border-color: rgba(16, 185, 129, 0.6); color: #34d399; }
+  .dock-sep { width: 34px; height: 1px; background: rgba(255,255,255,0.1); margin: 2px 0; }
+  /* Non-overlapping remote text input bar below the video stage */
+  .screen-text-bar {
+    padding: 8px 14px; border-top: 1px solid rgba(255,255,255,0.09);
+    background: #111827; display: none; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .screen-text-bar.show { display: flex; }
+  .screen-text-bar input {
+    flex: 1; min-width: 0; padding: 7px 11px; border-radius: 9px;
+    border: 1px solid rgba(255,255,255,0.16); background: #1f2937; color: #f8fafc;
+    font-size: 13px; outline: none;
+  }
+  .screen-text-bar input:focus { border-color: #34d399; }
   .screen-wait {
     text-align: center; padding: 28px; max-width: 440px;
     display: flex; flex-direction: column; align-items: center; gap: 12px;
@@ -528,8 +587,18 @@
   }
   .screen-footer {
     padding: 7px 14px; border-top: 1px solid rgba(255,255,255,0.09);
-    background: #0f1623; font-size: 11.5px; color: #94a3b8;
+    background: #0f1623; font-size: 11.5px; color: #94a3b8; flex-shrink: 0;
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  @media (max-width: 740px) {
+    .screen-body { flex-direction: column; }
+    .screen-ctrl-dock {
+      width: 100%; flex-direction: row; justify-content: flex-start;
+      border-left: none; border-top: 1px solid rgba(255,255,255,0.09);
+      padding: 6px 8px; overflow-x: auto; overflow-y: hidden;
+    }
+    .dock-btn { width: auto; min-width: 54px; padding: 5px 8px; flex-shrink: 0; }
+    .dock-sep { width: 1px; height: 26px; margin: 0 2px; flex-shrink: 0; }
   }
 
   @media (max-width: 720px) {
@@ -779,36 +848,85 @@
           <option value="65">画质：极速 65%</option>
         </select>
         <div class="spacer"></div>
-        <button class="btn" id="btnSmHud" title="显示或隐藏性能仪表盘">仪表盘</button>
-        <button class="btn" id="btnSmRotate" title="顺时针旋转 90°">旋转</button>
+        <button class="btn btn-ctrl-on" id="btnSmControl" title="开启或关闭鼠标/键盘远程操控手机">操控：开启</button>
+        <button class="btn" id="btnSmHud" title="显示或隐藏顶部状态条">仪表盘</button>
+        <button class="btn" id="btnSmRotate" title="顺时针旋转 90°（自动完整适配不裁切）">旋转</button>
         <button class="btn" id="btnSmPause" title="暂停/恢复画面">暂停</button>
         <button class="btn btn-primary" id="btnSmSnapshot" title="保存当前高清截屏">截屏</button>
         <button class="btn" id="btnSmFullscreen" title="全屏显示">全屏</button>
         <button class="btn" id="btnSmClose" title="关闭 (Esc)">关闭</button>
       </div>
-      <div class="screen-stage" id="screenStage">
-        <div class="screen-hud" id="screenHud">
-          <span class="k">状态</span><span class="v ok" id="hudStatus">连接中</span>
-          <span class="k">编码模式</span><span class="v ok" id="hudCodec">H.264 硬件</span>
-          <span class="k">分辨率</span><span class="v" id="hudRes">—</span>
-          <span class="k">实测帧率</span><span class="v ok" id="hudFps">—</span>
-          <span class="k">传输速度</span><span class="v" id="hudSpeed">—</span>
-          <span class="k">平均包体积</span><span class="v" id="hudFrame">—</span>
-          <span class="k">缓冲延迟</span><span class="v ok" id="hudLag">—</span>
-          <span class="k">累计流量</span><span class="v" id="hudTotal">—</span>
-        </div>
-        <div class="screen-wait" id="screenWaitBox">
-          <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-          <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
-          <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
-            请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后将以 <b>H.264 硬件零拷贝 60 FPS</b> 自动投屏。
+      <!-- Non-overlapping telemetry strip OUTSIDE video canvas -->
+      <div class="screen-hud-bar" id="screenHud">
+        <span class="hud-chip"><span class="k">状态</span><span class="v ok" id="hudStatus">连接中</span></span>
+        <span class="hud-chip"><span class="k">编码</span><span class="v ok" id="hudCodec">H.264 硬件</span></span>
+        <span class="hud-chip"><span class="k">分辨率</span><span class="v" id="hudRes">—</span></span>
+        <span class="hud-chip"><span class="k">帧率</span><span class="v ok" id="hudFps">—</span></span>
+        <span class="hud-chip"><span class="k">速度</span><span class="v" id="hudSpeed">—</span></span>
+        <span class="hud-chip"><span class="k">单包</span><span class="v" id="hudFrame">—</span></span>
+        <span class="hud-chip"><span class="k">延迟</span><span class="v ok" id="hudLag">—</span></span>
+        <span class="hud-chip"><span class="k">流量</span><span class="v" id="hudTotal">—</span></span>
+        <span class="hud-chip"><span class="k">操控</span><span class="v" id="hudCtrl">检测中</span></span>
+      </div>
+      <div class="screen-body">
+        <div class="screen-stage" id="screenStage">
+          <div class="screen-wait" id="screenWaitBox">
+            <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
+            <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
+              请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后将以 <b>H.264 硬件零拷贝 60 FPS</b> 自动投屏并支持鼠标操控。
+            </div>
           </div>
+          <video id="screenStreamVideo" autoplay muted playsinline disablePictureInPicture style="display:none;"></video>
+          <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
         </div>
-        <video id="screenStreamVideo" autoplay muted playsinline disablePictureInPicture style="display:none;"></video>
-        <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
+        <!-- External virtual phone navigation & control dock -->
+        <div class="screen-ctrl-dock" id="screenControlDock">
+          <button class="dock-btn" data-key="back" title="返回（也可在画面上右键）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>返回</span>
+          </button>
+          <button class="dock-btn" data-key="home" title="回到桌面">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
+            <span>主页</span>
+          </button>
+          <button class="dock-btn" data-key="recents" title="最近任务">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            <span>多任务</span>
+          </button>
+          <button class="dock-btn" data-key="notifications" title="下拉通知栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span>通知栏</span>
+          </button>
+          <div class="dock-sep"></div>
+          <button class="dock-btn" data-key="vol_up" title="音量 +">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="19" y1="9" x2="19" y2="15"/><line x1="16" y1="12" x2="22" y2="12"/></svg>
+            <span>音量+</span>
+          </button>
+          <button class="dock-btn" data-key="vol_down" title="音量 −">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="16" y1="12" x2="22" y2="12"/></svg>
+            <span>音量−</span>
+          </button>
+          <button class="dock-btn" data-key="power" title="电源键（亮屏 / 息屏）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>电源</span>
+          </button>
+          <div class="dock-sep"></div>
+          <button class="dock-btn" id="btnSmTextBar" title="向手机输入中英文或 Emoji 文字">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
+            <span>输文字</span>
+          </button>
+        </div>
+      </div>
+      <!-- Non-overlapping text input bar -->
+      <div class="screen-text-bar" id="screenTextBar">
+        <input id="smTextInput" type="text" placeholder="输入中英文或 Emoji，按回车直接发送到手机当前输入框..." autocomplete="off" />
+        <button class="btn btn-primary" id="btnSmSendText">发送</button>
+        <button class="btn" id="btnSmKeyBackspace" title="退格删除">退格</button>
+        <button class="btn" id="btnSmKeyEnter" title="发送回车">回车</button>
       </div>
       <div class="screen-footer">
-        <span id="smFooterLeft">默认 H.264 硬件编码 + fMP4 低延迟直推（相比 MJPEG 节省约 90% 流量，60 FPS 丝滑流畅）</span>
+        <span id="smFooterLeft">点击/拖拽/滚轮直接操控手机 · 右键画面快速返回 · 仪表盘与按键均不遮挡画面</span>
         <span id="smFooterRight">观看连接数：0</span>
       </div>
     </div>
@@ -2267,7 +2385,18 @@
     mediaSource: null,
     objectUrl: null,
     lastLagMs: -1,
-    mseFallbackDone: false
+    mseFallbackDone: false,
+    streamWidth: 0,
+    streamHeight: 0,
+    controlUiEnabled: true,
+    controlReady: false,
+    controlBackend: 'none',
+    controlBackendLabel: '检测中',
+    textBarOpen: false,
+    ctrlChain: Promise.resolve(),
+    lastMoveSentAt: 0,
+    lastWheelAt: 0,
+    pointer: { active: false, id: -1, startX: 0, startY: 0, startNx: 0, startNy: 0, lastNx: 0, lastNy: 0, downAt: 0 }
   };
 
   function pickSupportedH264Mime(preferredCodec) {
@@ -2301,11 +2430,230 @@
     $('smQualSelect').style.display = isH264 ? 'none' : '';
   }
 
-  function applyScreenRotation() {
-    const t = sm.rotationDeg === 0 ? '' : `rotate(${sm.rotationDeg}deg)`;
-    $('screenStreamImg').style.transform = t;
-    $('screenStreamVideo').style.transform = t;
+  /**
+   * Computes exact non-clipped CSS width & height for `<video>` / `<img>` at 0°, 90°, 180°, 270°
+   * so rotating portrait <-> landscape NEVER clips any edge and leaves zero letterboxing.
+   */
+  function fitScreenMedia() {
+    const stage = $('screenStage');
+    const video = $('screenStreamVideo');
+    const img = $('screenStreamImg');
+    const el = sm.activeCodec === 'mjpeg' ? img : video;
+    if (!el || el.style.display === 'none') return;
+
+    const pad = 20;
+    const availW = Math.max(80, stage.clientWidth - pad);
+    const availH = Math.max(80, stage.clientHeight - pad);
+    const mw = (el === video ? video.videoWidth : img.naturalWidth) || sm.streamWidth || 1080;
+    const mh = (el === video ? video.videoHeight : img.naturalHeight) || sm.streamHeight || 2352;
+    const sideways = sm.rotationDeg === 90 || sm.rotationDeg === 270;
+    const scale = sideways
+      ? Math.min(availH / mw, availW / mh)
+      : Math.min(availW / mw, availH / mh);
+    const drawW = Math.max(1, Math.floor(mw * scale));
+    const drawH = Math.max(1, Math.floor(mh * scale));
+
+    el.style.maxWidth = 'none';
+    el.style.maxHeight = 'none';
+    el.style.width = drawW + 'px';
+    el.style.height = drawH + 'px';
+    el.style.transform = sm.rotationDeg === 0 ? '' : `rotate(${sm.rotationDeg}deg)`;
   }
+
+  function applyScreenRotation() {
+    fitScreenMedia();
+  }
+
+  function updateControlUiState() {
+    const active = sm.controlUiEnabled && sm.controlReady && sm.lastIsSharing;
+    const btn = $('btnSmControl');
+    btn.classList.toggle('btn-ctrl-on', active);
+    if (!sm.controlUiEnabled) {
+      btn.textContent = '操控：已关';
+    } else if (sm.controlReady) {
+      btn.textContent = '操控：开启';
+    } else {
+      btn.textContent = '操控：待授权';
+    }
+    $('screenStage').classList.toggle('ctrl-active', active);
+    $('screenControlDock').classList.toggle('hidden', !sm.controlUiEnabled);
+    requestAnimationFrame(fitScreenMedia);
+  }
+
+  function spawnTouchRipple(clientX, clientY) {
+    const stage = $('screenStage');
+    const r = stage.getBoundingClientRect();
+    const dot = document.createElement('div');
+    dot.className = 'touch-ripple';
+    dot.style.left = (clientX - r.left) + 'px';
+    dot.style.top = (clientY - r.top) + 'px';
+    stage.appendChild(dot);
+    setTimeout(() => dot.remove(), 400);
+  }
+
+  /**
+   * Maps browser client coordinates inside the exact fitted (and optionally rotated) media box
+   * back into unrotated phone-screen normalized `[0..1]` coordinates.
+   */
+  function clientToPhoneNormalized(clientX, clientY, el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const vx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const vy = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    switch (sm.rotationDeg) {
+      case 90: return { nx: vy, ny: 1 - vx };
+      case 180: return { nx: 1 - vx, ny: 1 - vy };
+      case 270: return { nx: 1 - vy, ny: vx };
+      default: return { nx: vx, ny: vy };
+    }
+  }
+
+  function enqueueRemoteCommand(payload, showErrorToast = true) {
+    if (!sm.controlUiEnabled) return;
+    if (!sm.controlReady) {
+      if (showErrorToast) {
+        toast(sm.controlBackend === 'none'
+          ? '请在手机启动 Shizuku 或开启「Folio 局域网远程操控」无障碍服务'
+          : '手机端已关闭「允许电脑操控手机」或当前处于只读模式');
+      }
+      return;
+    }
+    sm.ctrlChain = sm.ctrlChain.then(async () => {
+      try {
+        const res = await fetch('/api/screen/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok && showErrorToast) {
+          const data = await res.json().catch(() => ({}));
+          if (data.error) toast(data.error);
+        }
+      } catch {}
+    });
+  }
+
+  function bindInteractiveScreenEl(el) {
+    el.addEventListener('dragstart', e => e.preventDefault());
+    el.addEventListener('contextmenu', e => {
+      if (sm.controlUiEnabled && sm.lastIsSharing) {
+        e.preventDefault();
+        enqueueRemoteCommand({ type: 'key', action: 'back' }, true);
+        spawnTouchRipple(e.clientX, e.clientY);
+      }
+    });
+
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !sm.controlUiEnabled || !sm.lastIsSharing) return;
+      if (!sm.controlReady) {
+        enqueueRemoteCommand({ type: 'tap', nx: 0.5, ny: 0.5 }, true);
+        return;
+      }
+      e.preventDefault();
+      const pt = clientToPhoneNormalized(e.clientX, e.clientY, el);
+      if (!pt) return;
+      try { el.setPointerCapture(e.pointerId); } catch {}
+      sm.pointer = {
+        active: true,
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startNx: pt.nx,
+        startNy: pt.ny,
+        lastNx: pt.nx,
+        lastNy: pt.ny,
+        downAt: performance.now()
+      };
+      $('screenStage').classList.add('ctrl-dragging');
+      spawnTouchRipple(e.clientX, e.clientY);
+      if (sm.controlBackend === 'shizuku') {
+        sm.lastMoveSentAt = performance.now();
+        enqueueRemoteCommand({ type: 'touch', action: 'down', nx: pt.nx, ny: pt.ny }, false);
+      }
+    });
+
+    el.addEventListener('pointermove', e => {
+      if (!sm.pointer.active || e.pointerId !== sm.pointer.id) return;
+      const pt = clientToPhoneNormalized(e.clientX, e.clientY, el);
+      if (!pt) return;
+      sm.pointer.lastNx = pt.nx;
+      sm.pointer.lastNy = pt.ny;
+      if (sm.controlBackend === 'shizuku') {
+        const now = performance.now();
+        if (now - sm.lastMoveSentAt >= 20) {
+          sm.lastMoveSentAt = now;
+          enqueueRemoteCommand({ type: 'touch', action: 'move', nx: pt.nx, ny: pt.ny }, false);
+        }
+      }
+    });
+
+    const finishPointer = (e, cancelled) => {
+      if (!sm.pointer.active || e.pointerId !== sm.pointer.id) return;
+      const p = sm.pointer;
+      sm.pointer.active = false;
+      $('screenStage').classList.remove('ctrl-dragging');
+      try { el.releasePointerCapture(e.pointerId); } catch {}
+      const pt = clientToPhoneNormalized(e.clientX, e.clientY, el) || { nx: p.lastNx, ny: p.lastNy };
+
+      if (sm.controlBackend === 'shizuku') {
+        enqueueRemoteCommand({
+          type: 'touch',
+          action: cancelled ? 'cancel' : 'up',
+          nx: pt.nx,
+          ny: pt.ny
+        }, false);
+      } else if (!cancelled) {
+        const dx = pt.nx - p.startNx;
+        const dy = pt.ny - p.startNy;
+        const dist = Math.hypot(dx, dy);
+        const dur = Math.round(performance.now() - p.downAt);
+        if (dist < 0.018) {
+          if (dur >= 420) {
+            enqueueRemoteCommand({ type: 'long_press', nx: p.startNx, ny: p.startNy, durationMs: Math.min(dur, 1200) }, true);
+          } else {
+            enqueueRemoteCommand({ type: 'tap', nx: p.startNx, ny: p.startNy }, true);
+          }
+        } else {
+          enqueueRemoteCommand({
+            type: 'swipe',
+            nx1: p.startNx,
+            ny1: p.startNy,
+            nx2: pt.nx,
+            ny2: pt.ny,
+            durationMs: Math.max(80, Math.min(dur, 700))
+          }, true);
+        }
+      }
+    };
+
+    el.addEventListener('pointerup', e => finishPointer(e, false));
+    el.addEventListener('pointercancel', e => finishPointer(e, true));
+
+    el.addEventListener('wheel', e => {
+      if (!sm.controlUiEnabled || !sm.controlReady || !sm.lastIsSharing) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now - sm.lastWheelAt < 160) return;
+      sm.lastWheelAt = now;
+      const pt = clientToPhoneNormalized(e.clientX, e.clientY, el) || { nx: 0.5, ny: 0.5 };
+      // Wheel down -> scroll page down (finger drags upward on phone!)
+      const deltaY = e.deltaY > 0 ? -0.22 : 0.22;
+      const ny1 = Math.max(0.12, Math.min(0.88, pt.ny - deltaY * 0.4));
+      const ny2 = Math.max(0.08, Math.min(0.92, pt.ny + deltaY * 0.6));
+      enqueueRemoteCommand({ type: 'swipe', nx1: pt.nx, ny1, nx2: pt.nx, ny2, durationMs: 180 }, false);
+    }, { passive: false });
+  }
+
+  bindInteractiveScreenEl($('screenStreamVideo'));
+  bindInteractiveScreenEl($('screenStreamImg'));
+  $('screenStreamVideo').addEventListener('loadedmetadata', fitScreenMedia);
+  $('screenStreamVideo').addEventListener('resize', fitScreenMedia);
+  $('screenStreamImg').addEventListener('load', fitScreenMedia);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => { if (sm.open) fitScreenMedia(); }).observe($('screenStage'));
+  }
+  window.addEventListener('resize', () => { if (sm.open) fitScreenMedia(); });
+  document.addEventListener('fullscreenchange', () => { if (sm.open) setTimeout(fitScreenMedia, 60); });
 
   function stopActiveScreenStream() {
     sm.sessionId++;
@@ -2331,7 +2679,8 @@
     }
     sm.mediaSource = null;
     const img = $('screenStreamImg');
-    img.src = '';
+    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    img.removeAttribute('src');
   }
 
   function scheduleH264Reconnect(delayMs = 200) {
@@ -2557,19 +2906,37 @@
       }
 
       if (on) {
+        if (d.width && d.height && (d.width !== sm.streamWidth || d.height !== sm.streamHeight)) {
+          sm.streamWidth = d.width;
+          sm.streamHeight = d.height;
+          requestAnimationFrame(fitScreenMedia);
+        }
+        sm.controlReady = !!d.controlReady;
+        sm.controlBackend = d.controlBackend || 'none';
+        sm.controlBackendLabel = d.controlBackendLabel || '';
+        updateControlUiState();
+
         $('hudStatus').textContent = sm.paused ? '已暂停' : '实时投屏中';
         $('hudStatus').className = sm.paused ? 'v' : 'v ok';
         $('hudCodec').textContent = serverCodec === 'h264'
-          ? `H.264 硬件 · ${d.bitrateMbps || 4}M`
+          ? `H.264 · ${d.bitrateMbps || 4}M`
           : `MJPEG · ${d.quality || 78}%`;
-        $('hudRes').textContent = (d.width && d.height) ? `${d.width} × ${d.height}` : '—';
-        $('hudFps').textContent = `${Number(d.actualFps || 0).toFixed(1)} / ${d.targetFps || 60} FPS`;
+        $('hudRes').textContent = (d.width && d.height) ? `${d.width}×${d.height}` : '—';
+        $('hudFps').textContent = `${Number(d.actualFps || 0).toFixed(1)}/${d.targetFps || 60}`;
         $('hudSpeed').textContent = fmtThroughput(d.bitrateBps || 0);
-        $('hudFrame').textContent = `${fmtSize(d.lastFrameBytes || 0)} · ${d.lastEncodeMs || 0} ms`;
+        $('hudFrame').textContent = `${fmtSize(d.lastFrameBytes || 0)}`;
         $('hudLag').textContent = serverCodec === 'h264'
-          ? (sm.lastLagMs >= 0 ? `${sm.lastLagMs} ms` : '同步中')
+          ? (sm.lastLagMs >= 0 ? `${sm.lastLagMs}ms` : '同步中')
           : '直连';
         $('hudTotal').textContent = fmtSize(d.totalBytesSent || 0);
+        const ctrlEl = $('hudCtrl');
+        if (sm.controlReady) {
+          ctrlEl.textContent = sm.controlBackend === 'shizuku' ? 'Shizuku 极速' : '无障碍手势';
+          ctrlEl.className = 'v ok';
+        } else {
+          ctrlEl.textContent = d.controlEnabled === false ? '手机已关' : '需 Shizuku/无障碍';
+          ctrlEl.className = 'v warn';
+        }
         $('smFooterRight').textContent = serverCodec === 'h264'
           ? `观看连接数：${d.viewerCount || 0} · H.264 上限 ${d.bitrateMbps || 4} Mbps`
           : `观看连接数：${d.viewerCount || 0} · MJPEG 画质 ${d.quality || 78}%`;
@@ -2583,13 +2950,17 @@
           startActiveScreenStream(serverCodec, d.h264Codec);
         }
       } else {
+        sm.controlReady = false;
+        updateControlUiState();
         $('hudStatus').textContent = '等待手机开启';
         $('hudStatus').className = 'v';
         $('hudRes').textContent = '—';
-        $('hudFps').textContent = '0 FPS';
+        $('hudFps').textContent = '0';
         $('hudSpeed').textContent = '0 KB/s';
         $('hudFrame').textContent = '—';
         $('hudLag').textContent = '—';
+        $('hudCtrl').textContent = '未开启';
+        $('hudCtrl').className = 'v';
         $('smFooterRight').textContent = '观看连接数：0';
         if (sm.streaming) stopActiveScreenStream();
         $('screenStreamVideo').style.display = 'none';
@@ -2656,14 +3027,50 @@
   $('smFpsSelect').onchange = pushScreenConfig;
   $('smBitrateSelect').onchange = pushScreenConfig;
   $('smQualSelect').onchange = pushScreenConfig;
+  $('btnSmControl').onclick = () => {
+    sm.controlUiEnabled = !sm.controlUiEnabled;
+    updateControlUiState();
+    toast(sm.controlUiEnabled ? '已开启网页远程操控手机' : '已关闭网页远程操控（仅观看模式）');
+  };
   $('btnSmHud').onclick = () => {
     sm.hudVisible = !sm.hudVisible;
     $('screenHud').classList.toggle('hidden', !sm.hudVisible);
+    requestAnimationFrame(fitScreenMedia);
   };
   $('btnSmRotate').onclick = () => {
     sm.rotationDeg = (sm.rotationDeg + 90) % 360;
     applyScreenRotation();
   };
+  $('screenControlDock').querySelectorAll('button[data-key]').forEach(btn => {
+    btn.onclick = () => {
+      const action = btn.getAttribute('data-key');
+      if (action) enqueueRemoteCommand({ type: 'key', action }, true);
+    };
+  });
+  $('btnSmTextBar').onclick = () => {
+    sm.textBarOpen = !sm.textBarOpen;
+    $('screenTextBar').classList.toggle('show', sm.textBarOpen);
+    $('btnSmTextBar').classList.toggle('active', sm.textBarOpen);
+    if (sm.textBarOpen) $('smTextInput').focus();
+    requestAnimationFrame(fitScreenMedia);
+  };
+  function sendRemoteTextInput() {
+    const inp = $('smTextInput');
+    const txt = inp.value;
+    if (!txt) return;
+    enqueueRemoteCommand({ type: 'text', text: txt }, true);
+    inp.value = '';
+    toast('已发送文字到手机');
+  }
+  $('btnSmSendText').onclick = sendRemoteTextInput;
+  $('smTextInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      sendRemoteTextInput();
+    }
+  });
+  $('btnSmKeyBackspace').onclick = () => enqueueRemoteCommand({ type: 'key', action: 'backspace' }, true);
+  $('btnSmKeyEnter').onclick = () => enqueueRemoteCommand({ type: 'key', action: 'enter' }, true);
   $('btnSmPause').onclick = () => {
     sm.paused = !sm.paused;
     $('btnSmPause').textContent = sm.paused ? '恢复' : '暂停';

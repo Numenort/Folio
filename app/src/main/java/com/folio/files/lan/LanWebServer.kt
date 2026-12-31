@@ -114,6 +114,7 @@ class LanWebServer(
     private val thumbnailProvider: ((File, Int) -> ByteArray?)? = null,
     private val mediaInfoProvider: ((File) -> Map<String, Any?>?)? = null,
     private val screenMirror: LanScreenMirrorEngine? = null,
+    private val remoteControl: LanRemoteControlEngine? = null,
     private val onAutoIdleStopped: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
@@ -594,6 +595,7 @@ class LanWebServer(
                 method == "POST" && path == "/api/trash" -> handleTrash(input, output, headers, clientIp)
                 method == "GET" && path == "/api/screen/stats" -> handleScreenStats(output)
                 method == "POST" && path == "/api/screen/config" -> handleScreenConfig(input, output, headers)
+                method == "POST" && path == "/api/screen/control" -> handleScreenControl(input, output, headers)
                 method == "GET" && path == "/api/screen/snapshot" -> handleScreenSnapshot(output)
                 method == "GET" && path == "/api/screen/h264" -> handleScreenH264Stream(socket, output, clientIp)
                 method == "GET" && path == "/api/screen/stream" -> handleScreenStream(socket, output, clientIp)
@@ -623,11 +625,53 @@ class LanWebServer(
 
     private fun handleScreenStats(output: OutputStream) {
         val mirror = screenMirror
+        val map = LinkedHashMap<String, Any?>()
         if (mirror == null) {
-            sendJson(output, 200, "OK", mapOf("isSharing" to false))
+            map["isSharing"] = false
+        } else {
+            map.putAll(mirror.toStatsMap())
+        }
+        val rc = remoteControl
+        if (rc != null) {
+            map.putAll(rc.statusMap())
+            if (_state.value.readOnly) {
+                map["controlReady"] = false
+            }
+        } else {
+            map["controlEnabled"] = false
+            map["controlBackend"] = "none"
+            map["controlReady"] = false
+        }
+        sendJson(output, 200, "OK", map)
+    }
+
+    private fun handleScreenControl(input: InputStream, output: OutputStream, headers: Map<String, String>) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("ok" to false, "error" to "只读模式下已禁止电脑远程操控手机"))
             return
         }
-        sendJson(output, 200, "OK", mirror.toStatsMap())
+        val rc = remoteControl
+        if (rc == null) {
+            sendJson(output, 404, "Not Found", mapOf("ok" to false, "error" to "当前设备未启用远程操控模块"))
+            return
+        }
+        if (!rc.enabled) {
+            sendJson(output, 403, "Forbidden", mapOf("ok" to false, "error" to "手机端已关闭「允许电脑操控手机」"))
+            return
+        }
+        if (screenMirror?.isSharing != true) {
+            sendJson(output, 503, "Service Unavailable", mapOf("ok" to false, "error" to "请先在手机端开启实时屏幕共享"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 16 * 1024)
+        val obj = runCatching { SimpleJson.parseObject(body) }.getOrNull().orEmpty()
+        val (ok, msg) = rc.executeCommand(obj)
+        lastActivityMs.set(System.currentTimeMillis())
+        if (ok) {
+            sendJson(output, 200, "OK", mapOf("ok" to true, "backend" to rc.activeBackend().id))
+        } else {
+            sendJson(output, 503, "Service Unavailable", mapOf("ok" to false, "error" to msg, "backend" to rc.activeBackend().id))
+        }
     }
 
     private fun handleScreenConfig(input: InputStream, output: OutputStream, headers: Map<String, String>) {
@@ -789,6 +833,10 @@ class LanWebServer(
             sendJson(output, 503, "Service Unavailable", mapOf("error" to "手机尚未开启实时屏幕共享"))
             return
         }
+        if (mirror.stats.value.codecMode != ScreenStreamCodecMode.MJPEG) {
+            sendJson(output, 409, "Conflict", mapOf("error" to "当前处于 H.264 模式"))
+            return
+        }
         runCatching {
             socket.tcpNoDelay = true
             socket.sendBufferSize = 512 * 1024
@@ -810,9 +858,12 @@ class LanWebServer(
             output.write(streamHeader)
             output.flush()
             var lastSeq = -1L
-            while (running.get() && mirror.isSharing) {
-                val frame = mirror.waitForNextFrame(lastSeq, timeoutMs = 1000L) ?: continue
-                if (!running.get() || !mirror.isSharing) break
+            while (running.get() && mirror.isSharing && mirror.stats.value.codecMode == ScreenStreamCodecMode.MJPEG) {
+                val frame = mirror.waitForNextFrame(lastSeq, timeoutMs = 1000L)
+                if (!running.get() || !mirror.isSharing || mirror.stats.value.codecMode != ScreenStreamCodecMode.MJPEG) {
+                    break
+                }
+                if (frame == null) continue
                 lastSeq = frame.seq
                 val partHdr = (
                     "--$boundary\r\n" +

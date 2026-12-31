@@ -41,6 +41,7 @@ import com.folio.files.engine.ZipArchiveEngine
 import com.folio.files.engine.ZipEncryptionMode
 import com.folio.files.engine.ZipVirtualItem
 import com.folio.files.lan.LanServerState
+import com.folio.files.lan.RemoteControlBackend
 import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
@@ -228,6 +229,8 @@ data class FileBrowserUiState(
     val showLanTransferOverlay: Boolean = false,
     val lanServerState: LanServerState = LanServerState(),
     val screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
+    val remoteControlEnabled: Boolean = true,
+    val remoteControlBackend: RemoteControlBackend = RemoteControlBackend.NONE,
     val pendingArchivePasswordPrompt: ArchivePasswordPromptState? = null,
     val folderDiffState: FolderDiffUiState? = null,
     val textDiffState: TextDiffUiState? = null,
@@ -344,7 +347,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             shizukuController.status.collect { status ->
                 val prev = _uiState.value.shizukuStatus
-                _uiState.update { it.copy(shizukuStatus = status) }
+                _uiState.update {
+                    it.copy(
+                        shizukuStatus = status,
+                        remoteControlBackend = lanController.getRemoteControlBackend()
+                    )
+                }
                 if (status == ShizukuStatus.READY && prev != ShizukuStatus.READY) {
                     engine.invalidateCache()
                     storageAnalyzer.invalidate()
@@ -377,6 +385,17 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             lanController.screenMirrorStats.collect { smStats ->
                 _uiState.update { it.copy(screenMirrorStats = smStats) }
+            }
+        }
+
+        viewModelScope.launch {
+            lanController.remoteControlEnabled.collect { rcEnabled ->
+                _uiState.update {
+                    it.copy(
+                        remoteControlEnabled = rcEnabled,
+                        remoteControlBackend = lanController.getRemoteControlBackend()
+                    )
+                }
             }
         }
 
@@ -447,6 +466,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(hasAllFilesPermission = granted) }
         }
         shizukuController.refreshStateAndBind()
+        _uiState.update { it.copy(remoteControlBackend = lanController.getRemoteControlBackend()) }
 
         // If user just returned from Android "Install unknown apps" permission screen, auto-continue install!
         val upd = _uiState.value.appUpdateState
@@ -1224,7 +1244,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         if (visible && _uiState.value.lanServerState.isRunning) {
             lanController.refreshAddresses()
         }
-        _uiState.update { it.copy(showLanTransferOverlay = visible) }
+        _uiState.update {
+            it.copy(
+                showLanTransferOverlay = visible,
+                remoteControlBackend = lanController.getRemoteControlBackend()
+            )
+        }
     }
 
     fun startLanTransfer(shareWholeStorage: Boolean) {
@@ -1317,6 +1342,17 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         codecId: String? = null
     ) {
         lanController.updateScreenMirrorConfig(resolutionId, fps, quality, bitrateMbps, codecId)
+    }
+
+    fun setLanRemoteControlEnabled(enabled: Boolean) {
+        lanController.setRemoteControlEnabled(enabled)
+        emitToast(if (enabled) "已允许电脑端远程操控手机" else "已禁止电脑端操控（仅观看画面）")
+    }
+
+    fun openRemoteAccessibilitySettings() {
+        if (!lanController.openRemoteAccessibilitySettings()) {
+            emitToast("无法打开系统无障碍设置，请手动前往设置 → 无障碍开启「Folio 局域网远程操控」")
+        }
     }
 
     // --- Dual-Pane Folder Diff & Incremental Sync + Line-Level Text Diff ---
@@ -4049,6 +4085,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
     fun requestShizukuPermission() {
         shizukuController.refreshStateAndBind()
+        _uiState.update { it.copy(remoteControlBackend = lanController.getRemoteControlBackend()) }
         when (shizukuController.status.value) {
             ShizukuStatus.READY -> refreshCurrentDirectory(forceReload = true)
             ShizukuStatus.CONNECTING -> emitToast("正在连接 Shizuku 服务...")
