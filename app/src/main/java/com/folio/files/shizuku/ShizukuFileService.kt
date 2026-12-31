@@ -38,6 +38,22 @@ class ShizukuFileService : IShizukuFileService.Stub {
 
     @Volatile
     private var activeTouchDownTimeMs = 0L
+    @Volatile
+    private var lastTouchEventTimeMs = 0L
+
+    private val touchPointerProps = arrayOf(
+        MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+    )
+    private val touchPointerCoords = arrayOf(
+        MotionEvent.PointerCoords().apply {
+            pressure = 1.0f
+            size = 1.0f
+        }
+    )
+    private val touchLock = Any()
 
     @Volatile
     private var inputInjectorResolved = false
@@ -532,23 +548,54 @@ class ShizukuFileService : IShizukuFileService.Stub {
         }
     }
 
+    private fun obtainFingerMotionEvent(downTime: Long, eventTime: Long, action: Int, x: Float, y: Float): MotionEvent {
+        synchronized(touchLock) {
+            val coords = touchPointerCoords[0]
+            coords.x = x
+            coords.y = y
+            coords.pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1.0f
+            coords.size = 1.0f
+            return MotionEvent.obtain(
+                downTime,
+                eventTime,
+                action,
+                1,
+                touchPointerProps,
+                touchPointerCoords,
+                0,
+                0,
+                1.0f,
+                1.0f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+        }
+    }
+
     override fun injectTouchEvent(action: Int, x: Float, y: Float): Boolean {
-        val now = SystemClock.uptimeMillis()
-        val downTime = when (action) {
-            MotionEvent.ACTION_DOWN -> {
-                activeTouchDownTimeMs = now
-                now
-            }
-            else -> {
-                val cur = activeTouchDownTimeMs
-                if (cur > 0L && now - cur < 60_000L) cur else now
+        val rawNow = SystemClock.uptimeMillis()
+        val now: Long
+        val downTime: Long
+        synchronized(touchLock) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                activeTouchDownTimeMs = rawNow
+                lastTouchEventTimeMs = rawNow
+                downTime = rawNow
+                now = rawNow
+            } else {
+                val curDown = activeTouchDownTimeMs
+                downTime = if (curDown > 0L && rawNow - curDown < 60_000L) curDown else rawNow
+                // Guarantee strictly non-decreasing event timestamps so Android VelocityTracker computes silky flings
+                now = maxOf(rawNow, lastTouchEventTimeMs)
+                lastTouchEventTimeMs = now
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    activeTouchDownTimeMs = 0L
+                }
             }
         }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            activeTouchDownTimeMs = 0L
-        }
-        val ev = MotionEvent.obtain(downTime, now, action, x, y, 0)
-        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        val ev = obtainFingerMotionEvent(downTime, now, action, x, y)
         return try {
             dispatchInputEvent(ev, 0)
         } finally {
@@ -559,13 +606,12 @@ class ShizukuFileService : IShizukuFileService.Stub {
     override fun injectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Int): Boolean {
         val dur = durationMs.coerceIn(30, 2000)
         if (ensureInputInjector() != null) {
-            val steps = (dur / 12).coerceIn(2, 40)
-            val stepDelay = (dur / steps).toLong().coerceAtLeast(4L)
+            val steps = (dur / 8).coerceIn(3, 45)
+            val stepDelay = (dur / steps).toLong().coerceAtLeast(3L)
             val downTime = SystemClock.uptimeMillis()
             var ok = true
             try {
-                val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0)
-                down.source = InputDevice.SOURCE_TOUCHSCREEN
+                val down = obtainFingerMotionEvent(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1)
                 ok = dispatchInputEvent(down, 0)
                 down.recycle()
 
@@ -575,15 +621,13 @@ class ShizukuFileService : IShizukuFileService.Stub {
                     val cx = x1 + (x2 - x1) * t
                     val cy = y1 + (y2 - y1) * t
                     val now = SystemClock.uptimeMillis()
-                    val move = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_MOVE, cx, cy, 0)
-                    move.source = InputDevice.SOURCE_TOUCHSCREEN
+                    val move = obtainFingerMotionEvent(downTime, now, MotionEvent.ACTION_MOVE, cx, cy)
                     dispatchInputEvent(move, 0)
                     move.recycle()
                 }
 
                 val upTime = SystemClock.uptimeMillis()
-                val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x2, y2, 0)
-                up.source = InputDevice.SOURCE_TOUCHSCREEN
+                val up = obtainFingerMotionEvent(downTime, upTime, MotionEvent.ACTION_UP, x2, y2)
                 ok = dispatchInputEvent(up, 0) && ok
                 up.recycle()
                 return ok

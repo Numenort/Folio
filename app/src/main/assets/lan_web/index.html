@@ -517,12 +517,32 @@
   .screen-body {
     flex: 1; min-height: 0; display: flex; flex-direction: row; overflow: hidden;
   }
+  .screen-stage-col {
+    flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
   .screen-stage {
     position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
     display: flex; align-items: center; justify-content: center;
     padding: 10px;
     background: radial-gradient(circle at center, #141c2b 0%, #070a10 100%);
   }
+  /* Classic Android 3-button navigation bar directly underneath the phone screen (zero overlap!) */
+  .screen-nav-bar {
+    flex-shrink: 0; height: 48px; padding: 5px 14px;
+    background: #0d1320; border-top: 1px solid rgba(255,255,255,0.09);
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+  }
+  .screen-nav-bar.hidden { display: none; }
+  .nav3-btn {
+    min-width: 88px; height: 34px; padding: 0 16px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.12); background: #182235; color: #e2e8f0;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    font-size: 12px; font-weight: 500; transition: all .1s ease;
+    user-select: none;
+  }
+  .nav3-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .nav3-btn:hover { background: #24334e; border-color: rgba(52, 211, 153, 0.55); color: #fff; }
+  .nav3-btn:active { transform: scale(0.94); background: rgba(16, 185, 129, 0.25); color: #34d399; }
   .screen-stage img, .screen-stage video {
     display: block; flex-shrink: 0;
     box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65); border-radius: 10px;
@@ -869,31 +889,36 @@
         <span class="hud-chip"><span class="k">操控</span><span class="v" id="hudCtrl">检测中</span></span>
       </div>
       <div class="screen-body">
-        <div class="screen-stage" id="screenStage">
-          <div class="screen-wait" id="screenWaitBox">
-            <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-            <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
-            <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
-              请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后将以 <b>H.264 硬件零拷贝 60 FPS</b> 自动投屏并支持鼠标操控。
+        <div class="screen-stage-col">
+          <div class="screen-stage" id="screenStage">
+            <div class="screen-wait" id="screenWaitBox">
+              <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
+              <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
+                请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后将以 <b>H.264 硬件零拷贝 60 FPS</b> 自动投屏并支持 WebSocket 极速操控。
+              </div>
             </div>
+            <video id="screenStreamVideo" autoplay muted playsinline disablePictureInPicture style="display:none;"></video>
+            <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
           </div>
-          <video id="screenStreamVideo" autoplay muted playsinline disablePictureInPicture style="display:none;"></video>
-          <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
+          <!-- Classic Android 3-button Navigation Bar directly below the phone screen -->
+          <div class="screen-nav-bar" id="screenNavBar">
+            <button class="nav3-btn" data-key="back" title="返回（也可右键点击画面）">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="16 5 6 12 16 19 16 5"/></svg>
+              <span>返回</span>
+            </button>
+            <button class="nav3-btn" data-key="home" title="回到桌面（主页）">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="7"/></svg>
+              <span>主页</span>
+            </button>
+            <button class="nav3-btn" data-key="recents" title="最近任务（多任务）">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+              <span>多任务</span>
+            </button>
+          </div>
         </div>
-        <!-- External virtual phone navigation & control dock -->
+        <!-- External utility control dock (notifications / volume / power / text input) -->
         <div class="screen-ctrl-dock" id="screenControlDock">
-          <button class="dock-btn" data-key="back" title="返回（也可在画面上右键）">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-            <span>返回</span>
-          </button>
-          <button class="dock-btn" data-key="home" title="回到桌面">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
-            <span>主页</span>
-          </button>
-          <button class="dock-btn" data-key="recents" title="最近任务">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-            <span>多任务</span>
-          </button>
           <button class="dock-btn" data-key="notifications" title="下拉通知栏">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span>通知栏</span>
@@ -2393,8 +2418,11 @@
     controlBackend: 'none',
     controlBackendLabel: '检测中',
     textBarOpen: false,
+    ctrlWs: null,
+    ctrlWsReconnectTimer: null,
     ctrlChain: Promise.resolve(),
-    lastMoveSentAt: 0,
+    moveRafId: 0,
+    pendingMovePt: null,
     lastWheelAt: 0,
     pointer: { active: false, id: -1, startX: 0, startY: 0, startNx: 0, startNy: 0, lastNx: 0, lastNy: 0, downAt: 0 }
   };
@@ -2477,7 +2505,59 @@
     }
     $('screenStage').classList.toggle('ctrl-active', active);
     $('screenControlDock').classList.toggle('hidden', !sm.controlUiEnabled);
+    $('screenNavBar').classList.toggle('hidden', !sm.controlUiEnabled);
     requestAnimationFrame(fitScreenMedia);
+  }
+
+  function connectControlWebSocket() {
+    if (!sm.open) return;
+    if (sm.ctrlWs && (sm.ctrlWs.readyState === WebSocket.OPEN || sm.ctrlWs.readyState === WebSocket.CONNECTING)) return;
+    try {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/api/screen/ws`);
+      sm.ctrlWs = ws;
+      ws.onmessage = ev => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg && msg.ok === false && msg.error) toast(msg.error);
+        } catch {}
+      };
+      ws.onclose = () => {
+        if (sm.ctrlWs === ws) sm.ctrlWs = null;
+        if (sm.open && sm.controlUiEnabled) {
+          clearTimeout(sm.ctrlWsReconnectTimer);
+          sm.ctrlWsReconnectTimer = setTimeout(connectControlWebSocket, 800);
+        }
+      };
+      ws.onerror = () => {
+        try { ws.close(); } catch {}
+      };
+    } catch {}
+  }
+
+  function closeControlWebSocket() {
+    clearTimeout(sm.ctrlWsReconnectTimer);
+    sm.ctrlWsReconnectTimer = null;
+    if (sm.moveRafId) {
+      cancelAnimationFrame(sm.moveRafId);
+      sm.moveRafId = 0;
+    }
+    sm.pendingMovePt = null;
+    if (sm.ctrlWs) {
+      try { sm.ctrlWs.close(); } catch {}
+      sm.ctrlWs = null;
+    }
+  }
+
+  function sendFastTouch(actionChar, nx, ny) {
+    if (!sm.controlUiEnabled || !sm.controlReady) return;
+    const ws = sm.ctrlWs;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(`${actionChar} ${nx.toFixed(4)} ${ny.toFixed(4)}`);
+      return;
+    }
+    const actionMap = { d: 'down', m: 'move', u: 'up', c: 'cancel' };
+    enqueueRemoteCommand({ type: 'touch', action: actionMap[actionChar] || 'move', nx, ny }, false);
   }
 
   function spawnTouchRipple(clientX, clientY) {
@@ -2518,6 +2598,11 @@
       }
       return;
     }
+    const ws = sm.ctrlWs;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+      return;
+    }
     sm.ctrlChain = sm.ctrlChain.then(async () => {
       try {
         const res = await fetch('/api/screen/control', {
@@ -2544,6 +2629,12 @@
     });
 
     el.addEventListener('pointerdown', e => {
+      if (e.button === 1 && sm.controlUiEnabled && sm.lastIsSharing) {
+        e.preventDefault();
+        enqueueRemoteCommand({ type: 'key', action: 'home' }, true);
+        spawnTouchRipple(e.clientX, e.clientY);
+        return;
+      }
       if (e.button !== 0 || !sm.controlUiEnabled || !sm.lastIsSharing) return;
       if (!sm.controlReady) {
         enqueueRemoteCommand({ type: 'tap', nx: 0.5, ny: 0.5 }, true);
@@ -2567,8 +2658,7 @@
       $('screenStage').classList.add('ctrl-dragging');
       spawnTouchRipple(e.clientX, e.clientY);
       if (sm.controlBackend === 'shizuku') {
-        sm.lastMoveSentAt = performance.now();
-        enqueueRemoteCommand({ type: 'touch', action: 'down', nx: pt.nx, ny: pt.ny }, false);
+        sendFastTouch('d', pt.nx, pt.ny);
       }
     });
 
@@ -2579,10 +2669,17 @@
       sm.pointer.lastNx = pt.nx;
       sm.pointer.lastNy = pt.ny;
       if (sm.controlBackend === 'shizuku') {
-        const now = performance.now();
-        if (now - sm.lastMoveSentAt >= 20) {
-          sm.lastMoveSentAt = now;
-          enqueueRemoteCommand({ type: 'touch', action: 'move', nx: pt.nx, ny: pt.ny }, false);
+        // Sync move events to browser display refresh rate (60–120Hz) with zero HTTP overhead!
+        sm.pendingMovePt = pt;
+        if (!sm.moveRafId) {
+          sm.moveRafId = requestAnimationFrame(() => {
+            sm.moveRafId = 0;
+            const latest = sm.pendingMovePt;
+            sm.pendingMovePt = null;
+            if (latest && sm.pointer.active) {
+              sendFastTouch('m', latest.nx, latest.ny);
+            }
+          });
         }
       }
     });
@@ -2591,17 +2688,17 @@
       if (!sm.pointer.active || e.pointerId !== sm.pointer.id) return;
       const p = sm.pointer;
       sm.pointer.active = false;
+      if (sm.moveRafId) {
+        cancelAnimationFrame(sm.moveRafId);
+        sm.moveRafId = 0;
+      }
+      sm.pendingMovePt = null;
       $('screenStage').classList.remove('ctrl-dragging');
       try { el.releasePointerCapture(e.pointerId); } catch {}
       const pt = clientToPhoneNormalized(e.clientX, e.clientY, el) || { nx: p.lastNx, ny: p.lastNy };
 
       if (sm.controlBackend === 'shizuku') {
-        enqueueRemoteCommand({
-          type: 'touch',
-          action: cancelled ? 'cancel' : 'up',
-          nx: pt.nx,
-          ny: pt.ny
-        }, false);
+        sendFastTouch(cancelled ? 'c' : 'u', pt.nx, pt.ny);
       } else if (!cancelled) {
         const dx = pt.nx - p.startNx;
         const dy = pt.ny - p.startNy;
@@ -2782,11 +2879,12 @@
           }
           const lag = end - video.currentTime;
           sm.lastLagMs = Math.max(0, Math.round(lag * 1000));
-          if (lag > 0.26 || lag < -0.15) {
-            try { video.currentTime = Math.max(0, end - 0.035); } catch {}
+          // Tight live-edge chase: locks glass-to-glass visual lag to ~35–55ms for sticky touch feedback!
+          if (lag > 0.14 || lag < -0.1) {
+            try { video.currentTime = Math.max(0, end - 0.02); } catch {}
             video.playbackRate = 1.0;
-          } else if (lag > 0.11) {
-            video.playbackRate = 1.08;
+          } else if (lag > 0.055) {
+            video.playbackRate = 1.16;
           } else {
             video.playbackRate = 1.0;
           }
@@ -2931,7 +3029,10 @@
         $('hudTotal').textContent = fmtSize(d.totalBytesSent || 0);
         const ctrlEl = $('hudCtrl');
         if (sm.controlReady) {
-          ctrlEl.textContent = sm.controlBackend === 'shizuku' ? 'Shizuku 极速' : '无障碍手势';
+          const wsUp = sm.ctrlWs && sm.ctrlWs.readyState === WebSocket.OPEN;
+          ctrlEl.textContent = sm.controlBackend === 'shizuku'
+            ? (wsUp ? 'Shizuku WS 极速' : 'Shizuku 极速')
+            : '无障碍手势';
           ctrlEl.className = 'v ok';
         } else {
           ctrlEl.textContent = d.controlEnabled === false ? '手机已关' : '需 Shizuku/无障碍';
@@ -3002,6 +3103,7 @@
     sm.streamGeneration = -1;
     $('btnSmPause').textContent = '暂停';
     $('screenMirrorModal').classList.add('show');
+    connectControlWebSocket();
     pollScreenStats();
     if (sm.pollTimer) clearInterval(sm.pollTimer);
     sm.pollTimer = setInterval(pollScreenStats, 1000);
@@ -3009,6 +3111,7 @@
 
   function closeScreenMirrorModal() {
     sm.open = false;
+    closeControlWebSocket();
     stopActiveScreenStream();
     $('screenMirrorModal').classList.remove('show');
     if (sm.pollTimer) { clearInterval(sm.pollTimer); sm.pollTimer = null; }
@@ -3042,6 +3145,12 @@
     applyScreenRotation();
   };
   $('screenControlDock').querySelectorAll('button[data-key]').forEach(btn => {
+    btn.onclick = () => {
+      const action = btn.getAttribute('data-key');
+      if (action) enqueueRemoteCommand({ type: 'key', action }, true);
+    };
+  });
+  $('screenNavBar').querySelectorAll('button[data-key]').forEach(btn => {
     btn.onclick = () => {
       const action = btn.getAttribute('data-key');
       if (action) enqueueRemoteCommand({ type: 'key', action }, true);

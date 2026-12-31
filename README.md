@@ -56,6 +56,11 @@
 
 ## 版本更新历史（Changelog）
 
+### v1.9.7
+- **WebSocket 极速跟手操控 & 低延迟优化**：新增纯原生 RFC 6455 WebSocket 持久长连接（`/api/screen/ws`），配合 `rAF` 60–120Hz 同步触控帧、Shizuku 原生手指物理模型（`TOOL_TYPE_FINGER` + 压力值 + 单调时间戳）及收紧 fMP4 分片时长/MSE 直播追帧，将操控与画面延迟大幅压缩，拖拽与惯性快滑更跟手。
+- **画面正下方经典三大导航键**：在手机画面底部外侧居中固定经典 Android 三键导航栏（`◁ 返回` · `○ 主页` · `▢ 多任务`），零遮挡且完美适配全面屏操作。
+- **更新下载进度条丝滑优化**：30Hz 细粒度下载回报 + 网速平滑 + Compose 120Hz 线性插值动画与等宽数字。
+
 ### v1.9.6
 - **电脑端实时操控手机（Shizuku + 无障碍双后端）**：局域网实时屏幕新增完整远程操控能力；已开 Shizuku 时直接通过特权 `InputManagerGlobal` 毫秒级注入，支持左键点击/长按/50Hz 实时跟手拖拽/滚轮滑动/右键返回、外侧虚拟按键栏（返回/主页/多任务/通知栏/音量±/电源）与中英文/Emoji 输入栏；无 Shizuku 时也可一键开启内置无障碍服务兜底，手机端可随时一键开关「允许电脑操控手机」。
 - **投屏零遮挡布局、修复旋转截断与观看人数累加**：仪表盘改为顶部独立紧凑状态条、操控栏置于画面外侧（绝不遮挡画面），改为按旋转后视觉宽高动态精确缩放彻底修复 90°/270° 旋转截断，并修复切换 H.264 / MJPEG 时旧 MJPEG 流未退出导致观看人数持续累加的问题。
@@ -136,7 +141,7 @@
 
 本仓库已配置 [Android CI Build](.github/workflows/android-build.yml)：
 
-- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 28 个套件 / 86 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
+- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 28 个套件 / 88 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
 - 在 GitHub 仓库的 **Actions → 对应构建记录 → Artifacts** 中可直接下载 `Folio-APK-<run_number>`。
 - 推送版本标签（例如 `git tag v1.9.1 && git push origin v1.9.1`）时，会自动创建 **GitHub Release** 并附上签名 APK。
 - 如需自动产出已签名的 Release APK，可在仓库 `Settings → Secrets and variables → Actions` 中配置以下 4 个 Secret：

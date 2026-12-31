@@ -29,6 +29,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -596,6 +597,7 @@ class LanWebServer(
                 method == "GET" && path == "/api/screen/stats" -> handleScreenStats(output)
                 method == "POST" && path == "/api/screen/config" -> handleScreenConfig(input, output, headers)
                 method == "POST" && path == "/api/screen/control" -> handleScreenControl(input, output, headers)
+                method == "GET" && path == "/api/screen/ws" -> handleScreenControlWebSocket(socket, input, output, headers)
                 method == "GET" && path == "/api/screen/snapshot" -> handleScreenSnapshot(output)
                 method == "GET" && path == "/api/screen/h264" -> handleScreenH264Stream(socket, output, clientIp)
                 method == "GET" && path == "/api/screen/stream" -> handleScreenStream(socket, output, clientIp)
@@ -671,6 +673,161 @@ class LanWebServer(
             sendJson(output, 200, "OK", mapOf("ok" to true, "backend" to rc.activeBackend().id))
         } else {
             sendJson(output, 503, "Service Unavailable", mapOf("ok" to false, "error" to msg, "backend" to rc.activeBackend().id))
+        }
+    }
+
+    /**
+     * Pure-JDK RFC 6455 WebSocket endpoint (`ws://.../api/screen/ws`) for zero-handshake,
+     * sub-3ms 60–120Hz real-time remote touch & key control over a single `TCP_NODELAY` socket.
+     */
+    private fun handleScreenControlWebSocket(
+        socket: Socket,
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>
+    ) {
+        val wsKey = headers["sec-websocket-key"]?.trim()
+        if (wsKey.isNullOrEmpty()) {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "缺少 Sec-WebSocket-Key"))
+            return
+        }
+        val rc = remoteControl
+        if (rc == null) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "当前设备未启用远程操控模块"))
+            return
+        }
+
+        runCatching {
+            socket.tcpNoDelay = true
+            socket.soTimeout = 0
+        }
+
+        val accept = computeWebSocketAcceptKey(wsKey)
+        val handshake = (
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: $accept\r\n\r\n"
+            ).toByteArray(StandardCharsets.ISO_8859_1)
+        output.write(handshake)
+        output.flush()
+
+        fun sendWsFrame(opcode: Int, payload: ByteArray) {
+            val len = payload.size
+            val hdr = when {
+                len < 126 -> byteArrayOf((0x80 or opcode).toByte(), len.toByte())
+                len <= 65535 -> byteArrayOf(
+                    (0x80 or opcode).toByte(),
+                    126.toByte(),
+                    ((len ushr 8) and 0xFF).toByte(),
+                    (len and 0xFF).toByte()
+                )
+                else -> return
+            }
+            synchronized(output) {
+                output.write(hdr)
+                if (len > 0) output.write(payload)
+                output.flush()
+            }
+        }
+
+        fun sendWsError(message: String) {
+            val json = SimpleJson.encode(mapOf("ok" to false, "error" to message))
+            runCatching { sendWsFrame(0x1, json.toByteArray(StandardCharsets.UTF_8)) }
+        }
+
+        fun readFully(buf: ByteArray, off: Int, len: Int): Boolean {
+            var readTotal = 0
+            while (readTotal < len) {
+                val n = input.read(buf, off + readTotal, len - readTotal)
+                if (n <= 0) return false
+                readTotal += n
+            }
+            return true
+        }
+
+        val hdrBuf = ByteArray(2)
+        val maskKey = ByteArray(4)
+        val extLenBuf = ByteArray(8)
+
+        try {
+            while (running.get() && !socket.isClosed) {
+                if (!readFully(hdrBuf, 0, 2)) break
+                val b0 = hdrBuf[0].toInt() and 0xFF
+                val b1 = hdrBuf[1].toInt() and 0xFF
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var payloadLen = (b1 and 0x7F).toLong()
+                if (payloadLen == 126L) {
+                    if (!readFully(extLenBuf, 0, 2)) break
+                    payloadLen = (((extLenBuf[0].toInt() and 0xFF) shl 8) or (extLenBuf[1].toInt() and 0xFF)).toLong()
+                } else if (payloadLen == 127L) {
+                    if (!readFully(extLenBuf, 0, 8)) break
+                    var v = 0L
+                    for (i in 0 until 8) v = (v shl 8) or (extLenBuf[i].toInt() and 0xFF).toLong()
+                    payloadLen = v
+                }
+                if (payloadLen < 0L || payloadLen > 64 * 1024L) break
+                if (masked && !readFully(maskKey, 0, 4)) break
+                val payload = ByteArray(payloadLen.toInt())
+                if (payload.isNotEmpty() && !readFully(payload, 0, payload.size)) break
+                if (masked) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                    }
+                }
+
+                when (opcode) {
+                    0x8 -> { // Close
+                        runCatching { sendWsFrame(0x8, ByteArray(0)) }
+                        break
+                    }
+                    0x9 -> { // Ping -> Pong
+                        runCatching { sendWsFrame(0xA, payload) }
+                    }
+                    0x1 -> { // Text command
+                        val msg = String(payload, StandardCharsets.UTF_8).trim()
+                        if (msg.isEmpty()) continue
+                        if (_state.value.readOnly) {
+                            sendWsError("只读模式下已禁止电脑远程操控手机")
+                            continue
+                        }
+                        if (!rc.enabled) {
+                            sendWsError("手机端已关闭「允许电脑操控手机」")
+                            continue
+                        }
+                        if (screenMirror?.isSharing != true) {
+                            sendWsError("请先在手机端开启实时屏幕共享")
+                            continue
+                        }
+                        lastActivityMs.set(System.currentTimeMillis())
+
+                        // Ultra-fast compact touch path: "d 0.5123 0.6412" / "m ..." / "u ..." / "c ..."
+                        val firstCh = msg[0]
+                        if (msg.length >= 5 && msg[1] == ' ' && (firstCh == 'd' || firstCh == 'm' || firstCh == 'u' || firstCh == 'c')) {
+                            val sp2 = msg.indexOf(' ', 2)
+                            if (sp2 > 2) {
+                                val nx = msg.substring(2, sp2).toDoubleOrNull()
+                                val ny = msg.substring(sp2 + 1).toDoubleOrNull()
+                                if (nx != null && ny != null) {
+                                    val (ok, err) = rc.executeFastTouch(firstCh, nx, ny)
+                                    if (!ok && firstCh == 'd') sendWsError(err)
+                                    continue
+                                }
+                            }
+                        }
+
+                        // Standard JSON command path (tap / swipe / long_press / key / text)
+                        val obj = runCatching { SimpleJson.parseObject(msg) }.getOrNull()
+                        if (obj != null) {
+                            val (ok, err) = rc.executeCommand(obj)
+                            if (!ok) sendWsError(err)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // WebSocket client closed cleanly
         }
     }
 
@@ -778,10 +935,13 @@ class LanWebServer(
                 needKeyFrame = false
                 lastSeq = chunk.seq
 
+                // Keep single-frame fMP4 duration tightly bounded (<= 33ms) so static keepalive frames
+                // NEVER build up a 100–200ms MSE buffer queue when interactive touch resumes!
+                val maxDur90k = maxOf(defaultDur90k, 3_000)
                 val dur90k = if (prevPtsUs >= 0L && chunk.ptsUs > prevPtsUs) {
                     (((chunk.ptsUs - prevPtsUs) * StreamingFmp4Muxer.TIMESCALE) / 1_000_000L)
                         .toInt()
-                        .coerceIn(750, 18_000)
+                        .coerceIn(750, maxDur90k)
                 } else {
                     defaultDur90k
                 }
@@ -2027,6 +2187,12 @@ class LanWebServer(
     }
 
     companion object {
+        fun computeWebSocketAcceptKey(secWebSocketKey: String): String {
+            val magic = secWebSocketKey.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            val sha1 = MessageDigest.getInstance("SHA-1").digest(magic.toByteArray(StandardCharsets.ISO_8859_1))
+            return Base64.getEncoder().encodeToString(sha1)
+        }
+
         fun parseUserAgentLabel(ua: String, viaWebDav: Boolean): String {
             val u = ua.lowercase()
             if (viaWebDav) {

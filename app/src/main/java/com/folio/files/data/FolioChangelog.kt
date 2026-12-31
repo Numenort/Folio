@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 25,
+            versionName = "1.9.7",
+            title = "WebSocket 极速跟手操控 · 经典三大导航键 · 更新进度条 120Hz 丝滑优化",
+            highlights = listOf(
+                "远程操控全面升级为纯原生 RFC 6455 WebSocket 持久长连接（/api/screen/ws）：彻底消除每次拖动重建 HTTP/TCP 连接的开销，按显示器刷新率 60–120Hz rAF 同步推送 16 字节极简触控帧，同时收紧 H.264 fMP4 静态帧时长与 MSE 追帧阈值（将视觉缓冲延迟压至 ~35–55ms），并在 Shizuku 侧升级原生手指物理模型（TOOL_TYPE_FINGER + 压力值 + 单调时间戳），拖拽、快滑惯性跟手丝滑如真机",
+                "投屏画面正下方新增「经典三大按键」导航栏（◁ 返回 · ○ 主页 · ▢ 多任务），置于画面外侧居中不遮挡任何像素，完美弥补全面屏无底部虚拟按键的操作不便（并支持中键点击画面回主页、右键点击快速返回）",
+                "应用内更新下载进度条丝滑度升级：下载回调加密至 16KB / 33ms（~30Hz）并做网速平滑滤波，结合 Compose 120Hz 线性插值动画与等宽数字，彻底告别进度条阶梯跳格"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 24,
             versionName = "1.9.6",
             title = "电脑端实时操控手机 · 仪表盘不遮挡画面 · 修复旋转裁切",

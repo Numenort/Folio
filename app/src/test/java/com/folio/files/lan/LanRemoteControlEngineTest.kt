@@ -203,4 +203,103 @@ class LanRemoteControlEngineTest {
             mirror.stop()
         }
     }
+
+    @Test
+    fun webSocketRfc6455HandshakeAndFastTouchPathWorkCleanly() {
+        // Official RFC 6455 Section 1.3 handshake vector
+        assertEquals(
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+            LanWebServer.computeWebSocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")
+        )
+
+        val fake = FakeShizukuService()
+        val rc = LanRemoteControlEngine(
+            context = null,
+            shizukuServiceProvider = { fake },
+            displayDimensionsProvider = { 1000 to 2000 }
+        )
+        assertTrue(rc.executeFastTouch('d', 0.25, 0.5).first)
+        assertTrue(rc.executeFastTouch('m', 0.30, 0.45).first)
+        assertTrue(rc.executeFastTouch('u', 0.30, 0.45).first)
+        assertEquals(3, fake.touchLog.size)
+        assertEquals(MotionEvent.ACTION_DOWN, fake.touchLog[0].first)
+        assertEquals(MotionEvent.ACTION_MOVE, fake.touchLog[1].first)
+        assertEquals(MotionEvent.ACTION_UP, fake.touchLog[2].first)
+    }
+
+    @Test
+    fun webSocketEndpointUpgradesAndHandlesMaskedFrames() {
+        val fake = FakeShizukuService()
+        val mirror = LanScreenMirrorEngine()
+        val rc = LanRemoteControlEngine(
+            context = null,
+            shizukuServiceProvider = { fake },
+            displayDimensionsProvider = { 1312 to 2848 }
+        )
+        val root = tempFolder.newFolder("ws_root")
+        val server = LanWebServer(
+            deviceName = "TestPhone",
+            webHtmlProvider = { "<html>ok</html>".toByteArray(StandardCharsets.UTF_8) },
+            allowedTrashRootsProvider = { listOf(root.absolutePath) },
+            screenMirror = mirror,
+            remoteControl = rc
+        )
+        val started = server.start(
+            sharedRootPath = root.absolutePath,
+            sharedRootLabel = "Test",
+            pinEnabled = false,
+            bindHost = "127.0.0.1",
+            preferredPort = 0
+        ).getOrThrow()
+
+        try {
+            java.net.Socket("127.0.0.1", started.port).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val inp = sock.getInputStream()
+                val req = (
+                    "GET /api/screen/ws HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:${started.port}\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    ).toByteArray(StandardCharsets.ISO_8859_1)
+                out.write(req)
+                out.flush()
+
+                // Read HTTP 101 Switching Protocols response headers
+                val respBuf = ByteArray(512)
+                var total = 0
+                var respText = ""
+                while (total < respBuf.size) {
+                    val n = inp.read(respBuf, total, respBuf.size - total)
+                    if (n <= 0) break
+                    total += n
+                    respText = String(respBuf, 0, total, StandardCharsets.ISO_8859_1)
+                    if (respText.contains("\r\n\r\n")) break
+                }
+                assertTrue(respText.startsWith("HTTP/1.1 101"))
+                assertTrue(respText.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+
+                // Send a masked RFC 6455 Ping (opcode 0x9) and verify Pong (opcode 0xA)
+                val mask = byteArrayOf(0x12, 0x34, 0x56, 0x78)
+                val pingPayload = "hi".toByteArray(StandardCharsets.UTF_8)
+                val maskedPing = ByteArray(pingPayload.size) { i -> (pingPayload[i].toInt() xor mask[i and 3].toInt()).toByte() }
+                out.write(byteArrayOf(0x89.toByte(), (0x80 or pingPayload.size).toByte()) + mask + maskedPing)
+                out.flush()
+
+                val b0 = inp.read()
+                val b1 = inp.read()
+                assertEquals(0x8A, b0) // FIN + Pong
+                assertEquals(2, b1)
+                val pong = ByteArray(2)
+                assertEquals(2, inp.read(pong))
+                assertEquals("hi", String(pong, StandardCharsets.UTF_8))
+            }
+        } finally {
+            server.stop()
+            mirror.stop()
+        }
+    }
 }

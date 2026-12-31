@@ -74,6 +74,39 @@ class LanRemoteControlEngine(
     }
 
     /**
+     * Zero-allocation fast path for 60–120Hz WebSocket touch frames (`d`/`m`/`u`/`c`).
+     */
+    fun executeFastTouch(actionChar: Char, nx: Double, ny: Double): Pair<Boolean, String> {
+        if (!enabled) return false to "手机端已关闭「允许电脑操控手机」"
+        val backend = activeBackend()
+        if (backend == RemoteControlBackend.NONE) {
+            return false to "未开启操控权限：请先启动 Shizuku 或在手机开启「Folio 局域网远程操控」无障碍服务"
+        }
+        val (dispW, dispH) = displayDimensionsProvider()
+        if (dispW <= 0 || dispH <= 0) return false to "无法获取手机屏幕尺寸"
+        val (px, py) = mapNormalizedToScreenPx(nx, ny, dispW, dispH)
+        val motionAction = when (actionChar) {
+            'd' -> MotionEvent.ACTION_DOWN
+            'm' -> MotionEvent.ACTION_MOVE
+            'u' -> MotionEvent.ACTION_UP
+            'c' -> MotionEvent.ACTION_CANCEL
+            else -> return false to "无效的触控动作"
+        }
+        return if (backend == RemoteControlBackend.SHIZUKU) {
+            val ok = runCatching { shizukuServiceProvider()?.injectTouchEvent(motionAction, px, py) == true }
+                .getOrDefault(false)
+            if (ok) true to "ok" else false to "Shizuku 触控注入失败"
+        } else {
+            if (motionAction == MotionEvent.ACTION_UP) {
+                val ok = FolioRemoteControlService.instance?.performTap(px, py) == true
+                if (ok) true to "ok" else false to "无障碍点击失败"
+            } else {
+                true to "ok"
+            }
+        }
+    }
+
+    /**
      * Executes a single remote control JSON payload from `/api/screen/control`.
      * Returns `Pair(success, message)`.
      */

@@ -582,9 +582,9 @@ object GitHubUpdateEngine {
                 val headerBytes = ByteArray(4)
                 var headerRead = 0
 
-                BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
+                BufferedInputStream(conn.inputStream, 32 * 1024).use { input ->
                     FileOutputStream(partFile).use { output ->
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(16 * 1024)
                         while (true) {
                             if (isCancelled()) {
                                 throw IOException("已取消下载")
@@ -602,12 +602,14 @@ object GitHubUpdateEngine {
 
                             val now = System.currentTimeMillis()
                             val elapsed = now - windowStartMs
-                            if (elapsed >= 500L) {
-                                speedBps = (windowBytes * 1000L) / elapsed.coerceAtLeast(1L)
+                            if (elapsed >= 250L) {
+                                val instantBps = (windowBytes * 1000L) / elapsed.coerceAtLeast(1L)
+                                speedBps = if (speedBps == 0L) instantBps else ((speedBps * 65L + instantBps * 35L) / 100L)
                                 windowBytes = 0L
                                 windowStartMs = now
                             }
-                            if (now - lastReportMs >= 160L || (displayTotal > 0L && downloaded >= displayTotal)) {
+                            // 30Hz fine-grained progress reports for 120Hz silky UI interpolation
+                            if (now - lastReportMs >= 33L || (displayTotal > 0L && downloaded >= displayTotal)) {
                                 lastReportMs = now
                                 onProgress(downloaded, displayTotal, speedBps)
                             }

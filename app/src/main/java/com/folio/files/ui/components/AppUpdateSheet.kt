@@ -1,6 +1,9 @@
 package com.folio.files.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -536,18 +539,23 @@ private fun UpdateTransferBanner(
                         Text("取消", color = palette.danger)
                     }
                 }
-                val progress = if (state.totalBytes > 0L) {
+                val rawProgress = if (state.totalBytes > 0L) {
                     (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
                 } else {
                     -1f
                 }
-                if (progress >= 0f) {
+                val smoothProgress by animateFloatAsState(
+                    targetValue = rawProgress.coerceAtLeast(0f),
+                    animationSpec = tween(durationMillis = 110, easing = LinearEasing),
+                    label = "updateDownloadProgress"
+                )
+                if (rawProgress >= 0f) {
                     LinearProgressIndicator(
-                        progress = { progress },
+                        progress = { smoothProgress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
                         color = palette.accent,
                         trackColor = palette.surfaceSubtle
                     )
@@ -555,8 +563,8 @@ private fun UpdateTransferBanner(
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
                         color = palette.accent,
                         trackColor = palette.surfaceSubtle
                     )
@@ -567,16 +575,16 @@ private fun UpdateTransferBanner(
                 ) {
                     val dlStr = FileFormatters.formatSize(state.downloadedBytes)
                     val totalStr = if (state.totalBytes > 0L) FileFormatters.formatSize(state.totalBytes) else "未知大小"
-                    val pct = if (progress >= 0f) " · ${(progress * 100).toInt()}%" else ""
+                    val pct = if (rawProgress >= 0f) " · ${(smoothProgress * 100f).toInt()}%" else ""
                     Text(
                         text = "$dlStr / $totalStr$pct",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.textSecondary
                     )
                     if (state.speedBytesPerSec > 0L) {
                         Text(
                             text = "${FileFormatters.formatSize(state.speedBytesPerSec)}/s",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold,
                             color = palette.accent
                         )
