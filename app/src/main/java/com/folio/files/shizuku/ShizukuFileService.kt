@@ -395,61 +395,78 @@ class ShizukuFileService : IShizukuFileService.Stub {
     ): List<ShizukuFileEntry> {
         val root = Paths.get(rootPath)
         if (!Files.exists(root) || !Files.isDirectory(root)) return emptyList()
-        val needle = query.lowercase()
+        val needle = query.trim().lowercase()
+        val hasQuery = needle.isNotEmpty()
         val cap = maxResults.coerceIn(1, 500)
         val results = ArrayList<ShizukuFileEntry>(minOf(cap, 64))
+        val queue = ArrayDeque<Path>(64)
+        queue.addLast(root)
+
         try {
-            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (results.size >= cap) return FileVisitResult.TERMINATE
-                    if (dir == root) return FileVisitResult.CONTINUE
-                    val name = dir.fileName?.toString() ?: return FileVisitResult.CONTINUE
-                    if (!showHidden && name.startsWith(".")) return FileVisitResult.SKIP_SUBTREE
-                    if (name.lowercase().contains(needle)) {
-                        results.add(
-                            ShizukuFileEntry(
-                                path = dir.toString(),
-                                name = name,
-                                parentPath = dir.parent?.toString().orEmpty(),
-                                isDirectory = true,
-                                size = -1L,
-                                lastModified = attrs.lastModifiedTime().toMillis(),
-                                isSymlink = attrs.isSymbolicLink,
-                                childCount = -1
-                            )
-                        )
-                    }
-                    return FileVisitResult.CONTINUE
-                }
+            while (queue.isNotEmpty() && results.size < cap) {
+                val dir = queue.removeFirst()
+                val dirStr = dir.toString()
+                try {
+                    Files.newDirectoryStream(dir).use { stream ->
+                        for (child in stream) {
+                            if (results.size >= cap) break
+                            val name = child.fileName?.toString() ?: continue
+                            if (name == ".FolioTrash" || name == ".folio_vault") continue
+                            if (!showHidden && name.startsWith(".")) continue
 
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (results.size >= cap) return FileVisitResult.TERMINATE
-                    val name = file.fileName?.toString() ?: return FileVisitResult.CONTINUE
-                    if (!showHidden && name.startsWith(".")) return FileVisitResult.CONTINUE
-                    if (name.lowercase().contains(needle)) {
-                        results.add(
-                            ShizukuFileEntry(
-                                path = file.toString(),
-                                name = name,
-                                parentPath = file.parent?.toString().orEmpty(),
-                                isDirectory = false,
-                                size = attrs.size(),
-                                lastModified = attrs.lastModifiedTime().toMillis(),
-                                isSymlink = attrs.isSymbolicLink,
-                                childCount = -1
-                            )
-                        )
-                    }
-                    return FileVisitResult.CONTINUE
-                }
+                            val matches = !hasQuery || name.contains(needle, ignoreCase = true)
+                            if (!matches && isLeafMediaExt(name)) continue
 
-                override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult {
-                    return FileVisitResult.CONTINUE
+                            val attrs = try {
+                                Files.readAttributes(
+                                    child,
+                                    BasicFileAttributes::class.java,
+                                    LinkOption.NOFOLLOW_LINKS
+                                )
+                            } catch (_: Exception) {
+                                continue
+                            }
+                            if (attrs.isSymbolicLink) continue
+
+                            val isDir = attrs.isDirectory
+                            if (isDir) {
+                                queue.addLast(child)
+                            }
+                            if (matches) {
+                                results.add(
+                                    ShizukuFileEntry(
+                                        path = child.toString(),
+                                        name = name,
+                                        parentPath = dirStr,
+                                        isDirectory = isDir,
+                                        size = if (isDir) -1L else attrs.size(),
+                                        lastModified = attrs.lastModifiedTime().toMillis(),
+                                        isSymlink = false,
+                                        childCount = -1
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Skip unreadable directory
                 }
-            })
+            }
         } catch (_: Exception) {
             // Return whatever was collected before error
         }
         return results
+    }
+
+    private fun isLeafMediaExt(name: String): Boolean {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot >= name.length - 1) return false
+        return when (name.substring(dot + 1).lowercase()) {
+            "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp",
+            "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v",
+            "mp3", "wav", "flac", "aac", "ogg", "opus", "m4a",
+            "pdf", "apk", "zip", "rar", "7z", "nomedia", "exo", "so", "dex" -> true
+            else -> false
+        }
     }
 }

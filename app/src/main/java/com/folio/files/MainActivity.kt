@@ -265,11 +265,38 @@ private fun FolioBrowserScreen(
         }
     }
 
-    // Restore scroll index cleanly when switching folders or tabs
+    // Restore scroll index cleanly when switching folders or tabs (skip when auto-locating a specific item)
     LaunchedEffect(state.currentPath, state.activeTabId) {
-        val savedIndex = state.activeTab?.scrollIndexByPath?.get(state.currentPath) ?: 0
-        listState.scrollToItem(savedIndex.coerceAtLeast(0))
-        gridState.scrollToItem(savedIndex.coerceAtLeast(0))
+        if (state.pendingScrollToPath == null) {
+            val savedIndex = state.activeTab?.scrollIndexByPath?.get(state.currentPath) ?: 0
+            listState.scrollToItem(savedIndex.coerceAtLeast(0))
+            gridState.scrollToItem(savedIndex.coerceAtLeast(0))
+        }
+    }
+
+    // Auto-scroll right to the located file when opening its containing folder from search/insights
+    LaunchedEffect(state.currentPath, state.items, state.isLoading, state.pendingScrollToPath) {
+        val pending = state.pendingScrollToPath ?: return@LaunchedEffect
+        if (state.isLoading) return@LaunchedEffect
+        val expectedParent = com.folio.files.engine.PathRouter.normalize(pending.substringBeforeLast('/', ""))
+        val normCurrent = com.folio.files.engine.PathRouter.normalize(state.currentPath)
+        if (expectedParent.isNotEmpty() && normCurrent != expectedParent) return@LaunchedEffect
+
+        val idx = state.items.indexOfFirst {
+            com.folio.files.engine.PathRouter.normalize(it.path) == pending
+        }
+        if (idx >= 0) {
+            val targetIdx = (idx - 2).coerceAtLeast(0)
+            listState.animateScrollToItem(targetIdx)
+            gridState.animateScrollToItem(targetIdx)
+            viewModel.consumePendingScrollToPath()
+        } else if (state.items.isNotEmpty()) {
+            // Confirm items belong to the new directory before giving up (avoids race before load starts)
+            val firstParent = com.folio.files.engine.PathRouter.normalize(state.items.first().parentPath)
+            if (firstParent == normCurrent) {
+                viewModel.consumePendingScrollToPath()
+            }
+        }
     }
 
     val canHandleBack = drawerState.isOpen ||
@@ -385,6 +412,11 @@ private fun FolioBrowserScreen(
                         contentSearchCaseSensitive = state.contentSearchState.caseSensitive,
                         contentSearchRegex = state.contentSearchState.useRegex,
                         isSearchingDeep = state.isSearchingDeep,
+                        searchLocationLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
+                        canIncludeRestrictedInSearch = state.canIncludeRestrictedInSearch,
+                        searchIncludeRestricted = state.searchIncludeRestricted,
+                        searchElapsedMs = state.searchElapsedMs,
+                        searchResultTruncated = state.searchResultTruncated,
                         itemCount = when {
                             state.isVaultMode -> state.vaultState.entries.size
                             state.isTrashMode -> state.trashedItems.size
@@ -415,6 +447,7 @@ private fun FolioBrowserScreen(
                         onUpdateSearchFilter = viewModel::updateSearchFilter,
                         onToggleContentCaseSensitive = viewModel::toggleContentCaseSensitive,
                         onToggleContentRegex = viewModel::toggleContentRegex,
+                        onToggleSearchIncludeRestricted = viewModel::toggleSearchIncludeRestricted,
                         onOpenSortSheet = { showSortSheet = true },
                         onToggleUsageChart = viewModel::toggleUsageChartMode,
                         onToggleTabStrip = {
@@ -601,6 +634,13 @@ private fun FolioBrowserScreen(
                             { viewModel.refreshCurrentDirectory(forceReload = true) }
                         }
 
+                        val stableOnLocateFolder = remember(viewModel) {
+                            { node: FileNode -> viewModel.locateNodeFolder(node) }
+                        }
+                        val hasDeepSearchCriteria = state.isSearchActive &&
+                            state.isDeepSearch &&
+                            (state.searchQuery.isNotBlank() || state.searchFilter.isActive)
+
                         FileListContent(
                             currentPath = state.currentPath,
                             items = state.items,
@@ -609,6 +649,8 @@ private fun FolioBrowserScreen(
                             viewDensity = state.viewDensity,
                             isLoading = state.isLoading,
                             isDeepSearch = state.isSearchActive && state.isDeepSearch,
+                            showLocateFolderActions = hasDeepSearchCriteria,
+                            highlightedPath = state.highlightedPath,
                             accessState = state.accessState,
                             shizukuStatus = state.shizukuStatus,
                             listState = listState,
@@ -619,6 +661,7 @@ private fun FolioBrowserScreen(
                             onItemLongClick = stableOnItemLongClick,
                             onIconClick = stableOnToggleSelect,
                             onItemMenuClick = stableOnMenuClick,
+                            onLocateFolder = stableOnLocateFolder,
                             onRequestAllFilesPermission = onRequestAllFilesPermission,
                             onOpenAppSafPicker = { showAppSafPicker = true },
                             onRequestDirectSafGrant = { onLaunchSafTreePicker(state.currentPath) },
@@ -792,9 +835,14 @@ private fun FolioBrowserScreen(
     }
 
     contextMenuNode?.let { node ->
+        val showLocate = state.isSearchActive ||
+            com.folio.files.engine.PathRouter.normalize(node.parentPath) !=
+            com.folio.files.engine.PathRouter.normalize(state.currentPath)
         ItemContextMenuSheet(
             node = node,
             isPinned = viewModel.isPinnedFavorite(node.path),
+            showLocateFolder = showLocate,
+            onLocateFolder = { viewModel.locateNodeFolder(node) },
             onOpenInNewTab = { viewModel.openNewTab(node.path) },
             onOpenInBottomSplit = { viewModel.openInBottomSplit(node.path) },
             onOpenExternally = { viewModel.openExternally(node) },

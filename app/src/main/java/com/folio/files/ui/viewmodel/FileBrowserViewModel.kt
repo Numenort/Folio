@@ -22,6 +22,7 @@ import com.folio.files.engine.ChecksumResult
 import com.folio.files.engine.ContentSearchEngine
 import com.folio.files.engine.ContentSearchState
 import com.folio.files.engine.DuplicateScanResult
+import com.folio.files.engine.FastFileSearchEngine
 import com.folio.files.engine.NaturalSortComparator
 import com.folio.files.engine.PathRouter
 import com.folio.files.engine.StorageInsightsEngine
@@ -170,6 +171,13 @@ data class FileBrowserUiState(
     val contentSearchState: ContentSearchState = ContentSearchState(),
     val isDeepSearch: Boolean = false,
     val isSearchingDeep: Boolean = false,
+    val searchIncludeRestricted: Boolean = false,
+    val canIncludeRestrictedInSearch: Boolean = false,
+    val searchElapsedMs: Long = 0L,
+    val searchScannedDirs: Int = 0,
+    val searchResultTruncated: Boolean = false,
+    val highlightedPath: String? = null,
+    val pendingScrollToPath: String? = null,
     val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
     val transferTask: TransferTask? = null,
     val inspectorState: InspectorState? = null,
@@ -241,6 +249,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private var secondaryLoadJob: Job? = null
     private var deepSearchJob: Job? = null
     private var contentSearchJob: Job? = null
+    private var highlightClearJob: Job? = null
     private var inspectorJob: Job? = null
     private var analysisJob: Job? = null
     private var insightsJob: Job? = null
@@ -410,7 +419,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun navigateTo(rawPath: String, recordHistory: Boolean = true) {
+    fun navigateTo(
+        rawPath: String,
+        recordHistory: Boolean = true,
+        preserveLocate: Boolean = false
+    ) {
         val state = _uiState.value
         val volumes = state.volumes.ifEmpty { storageRepo.getStorageVolumes() }
         val allowedRoots = volumes.map { it.rootPath }
@@ -432,6 +445,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             backStack = newBackStack
         )
 
+        if (!preserveLocate) {
+            highlightClearJob?.cancel()
+        }
         _uiState.update {
             it.copy(
                 tabs = it.tabs.map { t -> if (t.id == updatedTab.id) updatedTab else t },
@@ -447,8 +463,15 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 isSearchActive = false,
                 searchQuery = "",
                 searchScopeMode = SearchScopeMode.CURRENT_DIR,
+                searchFilter = FileSearchFilter(),
                 isDeepSearch = false,
-                isSearchingDeep = false
+                isSearchingDeep = false,
+                searchIncludeRestricted = false,
+                searchElapsedMs = 0L,
+                searchScannedDirs = 0,
+                searchResultTruncated = false,
+                highlightedPath = if (preserveLocate) it.highlightedPath else null,
+                pendingScrollToPath = if (preserveLocate) it.pendingScrollToPath else null
             )
         }
         deepSearchJob?.cancel()
@@ -1082,17 +1105,74 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun locateNodeFolder(node: FileNode) {
-        val parent = node.parentPath.ifBlank { storageRepo.getPrimaryRootPath() }
-        _uiState.update {
-            it.copy(
-                isRecentsMode = false,
-                isUsageChartMode = false,
-                isTrashMode = false,
-                activeTagView = null,
-                isSearchActive = false
-            )
+        val targetPath = PathRouter.normalize(node.path)
+        val parent = PathRouter.normalize(node.parentPath.ifBlank { storageRepo.getPrimaryRootPath() })
+        val volumes = _uiState.value.volumes.ifEmpty { storageRepo.getStorageVolumes() }
+        val folderName = PathRouter.displayNameOf(parent, volumes)
+
+        deepSearchJob?.cancel()
+        contentSearchJob?.cancel()
+        highlightClearJob?.cancel()
+        highlightClearJob = viewModelScope.launch {
+            delay(2600L)
+            _uiState.update { cur ->
+                if (cur.highlightedPath == targetPath) cur.copy(highlightedPath = null) else cur
+            }
         }
-        navigateTo(parent, recordHistory = true)
+
+        if (PathRouter.normalize(_uiState.value.currentPath) == parent) {
+            val cfg = _uiState.value.sortConfig
+            viewModelScope.launch {
+                val sorted = withContext(Dispatchers.Default) {
+                    preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, cfg))
+                }
+                _uiState.update {
+                    it.copy(
+                        isRecentsMode = false,
+                        isUsageChartMode = false,
+                        isTrashMode = false,
+                        isVaultMode = false,
+                        isSplitPaneMode = false,
+                        activeTagView = null,
+                        isSearchActive = false,
+                        searchQuery = "",
+                        searchScopeMode = SearchScopeMode.CURRENT_DIR,
+                        searchFilter = FileSearchFilter(),
+                        isDeepSearch = false,
+                        isSearchingDeep = false,
+                        searchIncludeRestricted = false,
+                        searchElapsedMs = 0L,
+                        searchScannedDirs = 0,
+                        searchResultTruncated = false,
+                        items = sorted,
+                        totalItemCount = sorted.size,
+                        highlightedPath = targetPath,
+                        pendingScrollToPath = targetPath
+                    )
+                }
+            }
+            emitToast("已定位到「$folderName」")
+        } else {
+            _uiState.update {
+                it.copy(
+                    isRecentsMode = false,
+                    isUsageChartMode = false,
+                    isTrashMode = false,
+                    isVaultMode = false,
+                    isSplitPaneMode = false,
+                    activeTagView = null,
+                    isSearchActive = false,
+                    highlightedPath = targetPath,
+                    pendingScrollToPath = targetPath
+                )
+            }
+            navigateTo(parent, recordHistory = true, preserveLocate = true)
+            emitToast("已打开所在文件夹「$folderName」")
+        }
+    }
+
+    fun consumePendingScrollToPath() {
+        _uiState.update { it.copy(pendingScrollToPath = null) }
     }
 
     // --- Finder Color Tags ---
@@ -1437,17 +1517,34 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         prefs.saveSortConfig(updated)
         _uiState.update { it.copy(sortConfig = updated) }
         if (old.showHidden != updated.showHidden) {
-            refreshCurrentDirectory(forceReload = true)
+            val st = _uiState.value
+            if (st.isSearchActive && st.isDeepSearch && (st.searchQuery.isNotBlank() || st.searchFilter.isActive)) {
+                triggerDeepSearch(st.searchQuery)
+            } else {
+                refreshCurrentDirectory(forceReload = true)
+            }
         } else {
-            viewModelScope.launch {
-                val sorted = withContext(Dispatchers.Default) {
-                    preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, updated))
+            val st = _uiState.value
+            if (st.isSearchActive && st.isDeepSearch && (st.searchQuery.isNotBlank() || st.searchFilter.isActive)) {
+                val curHits = st.items
+                val q = st.searchQuery
+                viewModelScope.launch {
+                    val ranked = withContext(Dispatchers.Default) {
+                        FastFileSearchEngine.rankSearchResults(curHits, q, updated)
+                    }
+                    _uiState.update { it.copy(items = ranked) }
                 }
-                _uiState.update { cur ->
-                    cur.copy(
-                        items = applyLocalFilter(sorted, cur.searchQuery, cur.isSearchActive && !cur.isDeepSearch),
-                        totalItemCount = sorted.size
-                    )
+            } else {
+                viewModelScope.launch {
+                    val sorted = withContext(Dispatchers.Default) {
+                        preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, updated))
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            items = applyLocalFilter(sorted, cur.searchQuery, cur.isSearchActive && !cur.isDeepSearch),
+                            totalItemCount = sorted.size
+                        )
+                    }
                 }
             }
         }
@@ -1485,15 +1582,34 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                         contentSearchState = ContentSearchState(),
                         isDeepSearch = false,
                         isSearchingDeep = false,
+                        searchIncludeRestricted = false,
+                        searchElapsedMs = 0L,
+                        searchScannedDirs = 0,
+                        searchResultTruncated = false,
                         items = sorted,
                         totalItemCount = sorted.size
                     )
                 }
             }
         } else {
+            val cur = _uiState.value
+            // Default to fast recursive SUBDIRS search on local/SD/Shizuku storage; keep CURRENT_DIR on SAF-only
+            val defaultScope = if (!cur.isCurrentPathRestricted || cur.activeBackend == StorageBackend.SHIZUKU) {
+                SearchScopeMode.SUBDIRS
+            } else {
+                SearchScopeMode.CURRENT_DIR
+            }
+            val canIncludeRestricted = engine.canIncludeRestrictedInSearch(cur.currentPath)
             _uiState.update {
                 it.copy(
                     isSearchActive = true,
+                    searchScopeMode = defaultScope,
+                    isDeepSearch = defaultScope == SearchScopeMode.SUBDIRS,
+                    isSearchingDeep = false,
+                    canIncludeRestrictedInSearch = canIncludeRestricted,
+                    searchElapsedMs = 0L,
+                    searchScannedDirs = 0,
+                    searchResultTruncated = false,
                     isSplitPaneMode = false,
                     isRecentsMode = false,
                     isTrashMode = false,
@@ -1520,11 +1636,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     fun selectSearchScope(mode: SearchScopeMode) {
         deepSearchJob?.cancel()
         contentSearchJob?.cancel()
+        val canIncludeRestricted = engine.canIncludeRestrictedInSearch(_uiState.value.currentPath)
         _uiState.update {
             it.copy(
                 searchScopeMode = mode,
                 isDeepSearch = mode == SearchScopeMode.SUBDIRS,
-                isSearchingDeep = false
+                isSearchingDeep = false,
+                canIncludeRestrictedInSearch = canIncludeRestricted,
+                searchElapsedMs = 0L,
+                searchScannedDirs = 0,
+                searchResultTruncated = false
             )
         }
         val q = _uiState.value.searchQuery
@@ -1532,6 +1653,14 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             SearchScopeMode.CURRENT_DIR -> reapplyLocalSearchAndFilter()
             SearchScopeMode.SUBDIRS -> triggerDeepSearch(q)
             SearchScopeMode.CONTENT_GREP -> triggerContentSearch(q)
+        }
+    }
+
+    fun toggleSearchIncludeRestricted() {
+        val next = !_uiState.value.searchIncludeRestricted
+        _uiState.update { it.copy(searchIncludeRestricted = next) }
+        if (_uiState.value.searchScopeMode == SearchScopeMode.SUBDIRS) {
+            triggerDeepSearch(_uiState.value.searchQuery)
         }
     }
 
@@ -1578,25 +1707,61 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val trimmed = query.trim()
         val filter = _uiState.value.searchFilter
         if (trimmed.isEmpty() && !filter.isActive) {
-            _uiState.update { it.copy(isSearchingDeep = false, items = emptyList()) }
+            val cfg = _uiState.value.sortConfig
+            viewModelScope.launch {
+                val sorted = withContext(Dispatchers.Default) {
+                    preformatDisplayMeta(NaturalSortComparator.sortNodes(rawCurrentItems, cfg))
+                }
+                _uiState.update {
+                    it.copy(
+                        isSearchingDeep = false,
+                        searchElapsedMs = 0L,
+                        searchScannedDirs = 0,
+                        searchResultTruncated = false,
+                        items = sorted
+                    )
+                }
+            }
             return
         }
         deepSearchJob = viewModelScope.launch {
-            delay(220L)
+            delay(110L)
+            val snapshot = _uiState.value
+            val currentPath = snapshot.currentPath
+            val cfg = snapshot.sortConfig
+            val tagsMap = snapshot.tagsByPath
+            val activeFilter = snapshot.searchFilter
+            val includeRestricted = snapshot.searchIncludeRestricted && snapshot.canIncludeRestrictedInSearch
             _uiState.update { it.copy(isSearchingDeep = true) }
-            val currentPath = _uiState.value.currentPath
-            val cfg = _uiState.value.sortConfig
-            val hits = engine.search(currentPath, trimmed, cfg.showHidden, maxResults = 500)
-            val tagsMap = _uiState.value.tagsByPath
-            val activeFilter = _uiState.value.searchFilter
-            val sorted = withContext(Dispatchers.Default) {
-                val matched = if (activeFilter.isActive) {
-                    val now = System.currentTimeMillis()
-                    hits.filter { n -> activeFilter.matches(n, tagsMap[PathRouter.normalize(n.path)].orEmpty(), now) }
-                } else hits
-                preformatDisplayMeta(NaturalSortComparator.sortNodes(matched, cfg))
+
+            engine.searchStreaming(
+                rootPath = currentPath,
+                query = trimmed,
+                showHidden = cfg.showHidden,
+                filter = activeFilter,
+                tagsByPath = tagsMap,
+                includeRestrictedApps = includeRestricted,
+                maxResults = 500
+            ).collect { progress ->
+                val ranked = withContext(Dispatchers.Default) {
+                    preformatDisplayMeta(
+                        FastFileSearchEngine.rankSearchResults(progress.results, trimmed, cfg)
+                    )
+                }
+                _uiState.update { cur ->
+                    if (!cur.isSearchActive || cur.searchScopeMode != SearchScopeMode.SUBDIRS) {
+                        cur
+                    } else {
+                        cur.copy(
+                            items = ranked,
+                            isSearchingDeep = progress.isSearching,
+                            searchElapsedMs = progress.elapsedMs,
+                            searchScannedDirs = progress.scannedDirs,
+                            searchResultTruncated = progress.truncated
+                        )
+                    }
+                }
             }
-            _uiState.update { it.copy(items = sorted, isSearchingDeep = false) }
         }
     }
 

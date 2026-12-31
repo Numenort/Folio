@@ -84,6 +84,11 @@ fun TopBrowserBar(
     contentSearchCaseSensitive: Boolean = false,
     contentSearchRegex: Boolean = false,
     isSearchingDeep: Boolean,
+    searchLocationLabel: String = "当前目录",
+    canIncludeRestrictedInSearch: Boolean = false,
+    searchIncludeRestricted: Boolean = false,
+    searchElapsedMs: Long = 0L,
+    searchResultTruncated: Boolean = false,
     itemCount: Int,
     transferTask: TransferTask?,
     showTabStrip: Boolean,
@@ -105,6 +110,7 @@ fun TopBrowserBar(
     onUpdateSearchFilter: ((FileSearchFilter) -> FileSearchFilter) -> Unit = {},
     onToggleContentCaseSensitive: () -> Unit = {},
     onToggleContentRegex: () -> Unit = {},
+    onToggleSearchIncludeRestricted: () -> Unit = {},
     onOpenSortSheet: () -> Unit,
     onToggleUsageChart: () -> Unit,
     onToggleTabStrip: () -> Unit,
@@ -140,11 +146,18 @@ fun TopBrowserBar(
                 contentCaseSensitive = contentSearchCaseSensitive,
                 contentRegex = contentSearchRegex,
                 isSearchingDeep = isSearchingDeep,
+                locationLabel = searchLocationLabel,
+                canIncludeRestricted = canIncludeRestrictedInSearch,
+                includeRestricted = searchIncludeRestricted,
+                resultCount = itemCount,
+                elapsedMs = searchElapsedMs,
+                resultTruncated = searchResultTruncated,
                 onQueryChange = onSearchQueryChange,
                 onSelectScope = onSelectSearchScope,
                 onUpdateFilter = onUpdateSearchFilter,
                 onToggleContentCaseSensitive = onToggleContentCaseSensitive,
                 onToggleContentRegex = onToggleContentRegex,
+                onToggleIncludeRestricted = onToggleSearchIncludeRestricted,
                 onClose = { onToggleSearch(false) }
             )
         } else {
@@ -454,11 +467,18 @@ private fun SearchTopRow(
     contentCaseSensitive: Boolean,
     contentRegex: Boolean,
     isSearchingDeep: Boolean,
+    locationLabel: String,
+    canIncludeRestricted: Boolean,
+    includeRestricted: Boolean,
+    resultCount: Int,
+    elapsedMs: Long,
+    resultTruncated: Boolean,
     onQueryChange: (String) -> Unit,
     onSelectScope: (SearchScopeMode) -> Unit,
     onUpdateFilter: ((FileSearchFilter) -> FileSearchFilter) -> Unit,
     onToggleContentCaseSensitive: () -> Unit,
     onToggleContentRegex: () -> Unit,
+    onToggleIncludeRestricted: () -> Unit,
     onClose: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
@@ -581,6 +601,52 @@ private fun SearchTopRow(
                         color = if (showFilterPanel || filter.isActive) palette.accent else palette.textSecondary
                     )
                 }
+                if (scopeMode == SearchScopeMode.SUBDIRS && canIncludeRestricted) {
+                    SearchModeChip(
+                        label = "含 Android/data",
+                        selected = includeRestricted,
+                        onClick = onToggleIncludeRestricted
+                    )
+                }
+            }
+        }
+
+        // Concise search scope & speed telemetry line
+        if (scopeMode != SearchScopeMode.CONTENT_GREP) {
+            val hasCriteria = query.isNotBlank() || filter.isActive
+            val statusLine = when (scopeMode) {
+                SearchScopeMode.CURRENT_DIR -> {
+                    "范围：$locationLabel（仅当前目录） · $resultCount 项"
+                }
+                SearchScopeMode.SUBDIRS -> {
+                    if (!hasCriteria) {
+                        "范围：$locationLabel 及子目录 · 索引 + 多线程极速搜索"
+                    } else {
+                        val restrictedNote = when {
+                            canIncludeRestricted && includeRestricted -> " + Android/data"
+                            canIncludeRestricted -> "，不含 Android/data"
+                            else -> ""
+                        }
+                        val countStr = if (resultTruncated) "$resultCount+" else "$resultCount"
+                        val timeStr = if (elapsedMs > 0L) {
+                            if (elapsedMs < 1000L) " · ${elapsedMs}ms"
+                            else " · ${"%.2f".format(elapsedMs / 1000.0)}s"
+                        } else ""
+                        val stateStr = if (isSearchingDeep) "正在搜索 · " else ""
+                        "${stateStr}范围：$locationLabel（含子目录$restrictedNote）· $countStr 项$timeStr"
+                    }
+                }
+                SearchScopeMode.CONTENT_GREP -> ""
+            }
+            if (statusLine.isNotEmpty()) {
+                Text(
+                    text = statusLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp)
+                )
             }
         }
 

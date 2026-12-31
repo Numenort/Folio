@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 17,
+            versionName = "1.8.2",
+            title = "极速混合流式搜索 · 一键定位所在文件夹",
+            highlights = listOf(
+                "全新极速混合流式搜索引擎：先走系统 MediaStore SQLite 索引（约 10–40ms 首屏秒出结果），再以 6 线程并发 BFS 目录遍历补齐未索引文件，并对非匹配媒体叶文件跳过慢速 FUSE stat()，大幅提升搜索速度",
+                "搜索结果支持一键「打开所在文件夹」：每条结果自带相对路径标签与文件夹快捷按钮（列表、网格及菜单均支持），点击直接跳转目标目录并自动滚动 + 左侧高亮点亮该文件",
+                "搜索范围透明可控：默认从当前目录起递归搜索（始终排除回收站 .FolioTrash 与隐私保险箱），搜索栏实时展示搜索范围与耗时，在内部存储且 Shizuku 就绪时还可一键开关「含 Android/data」；同时修复无关键词仅用高级条件筛选的递归搜索问题"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 16,
             versionName = "1.8.1",
             title = "主题专属矢量装饰 · 全主题支持浅色/深色/纯黑",

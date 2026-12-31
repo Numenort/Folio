@@ -1,6 +1,9 @@
 package com.folio.files.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.folio.files.data.FinderTagColor
+import com.folio.files.engine.FastFileSearchEngine
 import com.folio.files.engine.PathRouter
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
@@ -88,6 +92,8 @@ fun FileListContent(
     viewDensity: ViewDensity,
     isLoading: Boolean,
     isDeepSearch: Boolean,
+    showLocateFolderActions: Boolean = false,
+    highlightedPath: String? = null,
     accessState: DirectoryAccessState,
     shizukuStatus: ShizukuStatus,
     listState: LazyListState,
@@ -98,6 +104,7 @@ fun FileListContent(
     onItemLongClick: (FileNode) -> Unit,
     onIconClick: (FileNode) -> Unit,
     onItemMenuClick: (FileNode) -> Unit,
+    onLocateFolder: ((FileNode) -> Unit)? = null,
     onRequestAllFilesPermission: () -> Unit,
     onOpenAppSafPicker: () -> Unit,
     onRequestDirectSafGrant: () -> Unit,
@@ -185,12 +192,17 @@ fun FileListContent(
                                     }
                                 }
                             ) { node ->
+                                val normNodePath = PathRouter.normalize(node.path)
                                 FileGridCell(
                                     node = node,
                                     isSelected = node.path in selectedPaths,
-                                    tags = tagsByPath[PathRouter.normalize(node.path)].orEmpty(),
+                                    isHighlighted = highlightedPath != null && normNodePath == highlightedPath,
+                                    tags = tagsByPath[normNodePath].orEmpty(),
+                                    showLocateFolder = showLocateFolderActions && onLocateFolder != null,
+                                    searchRootPath = if (showLocateFolderActions) currentPath else null,
                                     onItemClick = onItemClick,
-                                    onItemLongClick = onItemLongClick
+                                    onItemLongClick = onItemLongClick,
+                                    onLocateFolder = onLocateFolder
                                 )
                             }
                         }
@@ -226,16 +238,20 @@ fun FileListContent(
                                     }
                                 }
                             ) { node ->
+                                val normNodePath = PathRouter.normalize(node.path)
                                 FileListRow(
                                     node = node,
                                     isSelected = node.path in selectedPaths,
-                                    tags = tagsByPath[PathRouter.normalize(node.path)].orEmpty(),
+                                    isHighlighted = highlightedPath != null && normNodePath == highlightedPath,
+                                    tags = tagsByPath[normNodePath].orEmpty(),
                                     compact = compact,
-                                    showParentSubpath = isDeepSearch,
+                                    showParentSubpath = showLocateFolderActions,
+                                    searchRootPath = if (showLocateFolderActions) currentPath else null,
                                     onItemClick = onItemClick,
                                     onItemLongClick = onItemLongClick,
                                     onIconClick = onIconClick,
-                                    onItemMenuClick = onItemMenuClick
+                                    onItemMenuClick = onItemMenuClick,
+                                    onLocateFolder = if (showLocateFolderActions) onLocateFolder else null
                                 )
                             }
                         }
@@ -265,22 +281,35 @@ private val GridCellShape = RoundedCornerShape(14.dp)
 private fun FileListRow(
     node: FileNode,
     isSelected: Boolean,
+    isHighlighted: Boolean,
     tags: Set<FinderTagColor>,
     compact: Boolean,
     showParentSubpath: Boolean,
+    searchRootPath: String?,
     onItemClick: (FileNode) -> Unit,
     onItemLongClick: (FileNode) -> Unit,
     onIconClick: (FileNode) -> Unit,
-    onItemMenuClick: (FileNode) -> Unit
+    onItemMenuClick: (FileNode) -> Unit,
+    onLocateFolder: ((FileNode) -> Unit)?
 ) {
     val palette = FolioThemeTokens.palette
     val iconSize = if (compact) 34.dp else 42.dp
     val verticalPad = if (compact) 7.dp else 10.dp
-    val rowBg = if (isSelected) palette.accentSoft.copy(alpha = 0.55f) else palette.surfaceElevated
+    val targetBg = when {
+        isSelected -> palette.accentSoft.copy(alpha = 0.55f)
+        isHighlighted -> palette.accentSoft.copy(alpha = 0.78f)
+        else -> palette.surfaceElevated
+    }
+    val rowBg by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(durationMillis = 360),
+        label = "rowHighlightBg"
+    )
+    val accentBarColor = palette.accent
     val dividerColor = palette.hairline
     val dividerStartDp = if (compact) 61.dp else 69.dp
 
-    // Flattened single-container row: hairline divider drawn directly in drawBehind (zero extra LayoutNode!)
+    // Flattened single-container row: hairline divider & locate highlight bar drawn in drawBehind
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -294,6 +323,13 @@ private fun FileListRow(
                     end = Offset(size.width, y),
                     strokeWidth = stroke
                 )
+                if (isHighlighted) {
+                    drawRect(
+                        color = accentBarColor,
+                        topLeft = Offset.Zero,
+                        size = androidx.compose.ui.geometry.Size(3.5.dp.toPx(), size.height)
+                    )
+                }
             }
             .combinedClickable(
                 onClick = { onItemClick(node) },
@@ -365,43 +401,87 @@ private fun FileListRow(
 
             Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
 
-            val metaText = if (!showParentSubpath && node.displayMeta.isNotEmpty()) {
-                node.displayMeta
-            } else {
-                remember(node.displayMeta, node.size, node.lastModified, node.isDirectory, showParentSubpath, node.parentPath) {
-                    val base = node.displayMeta.ifEmpty {
-                        buildString(32) {
-                            if (!node.isDirectory && node.size >= 0L) {
-                                append(FileFormatters.formatSize(node.size))
-                            } else if (node.isDirectory && node.childCount >= 0) {
-                                append(node.childCount)
-                                append(" 项")
-                            }
-                            val date = FileFormatters.formatRelativeDate(node.lastModified)
-                            if (date.isNotEmpty()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(date)
-                            }
+            val baseMeta = remember(node.displayMeta, node.size, node.lastModified, node.isDirectory) {
+                node.displayMeta.ifEmpty {
+                    buildString(32) {
+                        if (!node.isDirectory && node.size >= 0L) {
+                            append(FileFormatters.formatSize(node.size))
+                        } else if (node.isDirectory && node.childCount >= 0) {
+                            append(node.childCount)
+                            append(" 项")
+                        }
+                        val date = FileFormatters.formatRelativeDate(node.lastModified)
+                        if (date.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(date)
                         }
                     }
-                    if (showParentSubpath) {
-                        val parentLabel = node.parentPath.substringAfterLast('/')
-                        if (parentLabel.isNotEmpty()) {
-                            if (base.isNotEmpty()) "$base · $parentLabel" else parentLabel
-                        } else base
-                    } else base
                 }
             }
 
-            if (metaText.isNotEmpty()) {
+            if (baseMeta.isNotEmpty()) {
                 Text(
-                    text = metaText,
+                    text = baseMeta,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+
+            if (showParentSubpath) {
+                val relParent = remember(node.parentPath, searchRootPath) {
+                    FastFileSearchEngine.formatRelativeParentPath(node.parentPath, searchRootPath)
+                }
+                if (relParent.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .let { m ->
+                                if (onLocateFolder != null) {
+                                    m.clickable { onLocateFolder(node) }
+                                } else m
+                            }
+                            .padding(end = 4.dp, top = 1.dp, bottom = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "打开所在文件夹",
+                            tint = palette.accent.copy(alpha = 0.85f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = relParent,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showParentSubpath && onLocateFolder != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accentSoft.copy(alpha = 0.8f))
+                    .clickable { onLocateFolder(node) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = "打开所在文件夹",
+                    tint = palette.accent,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(Modifier.width(2.dp))
         }
 
         Box(
@@ -478,16 +558,28 @@ private fun SmartFileNameText(
 private fun FileGridCell(
     node: FileNode,
     isSelected: Boolean,
+    isHighlighted: Boolean,
     tags: Set<FinderTagColor>,
+    showLocateFolder: Boolean,
+    searchRootPath: String?,
     onItemClick: (FileNode) -> Unit,
-    onItemLongClick: (FileNode) -> Unit
+    onItemLongClick: (FileNode) -> Unit,
+    onLocateFolder: ((FileNode) -> Unit)?
 ) {
     val palette = FolioThemeTokens.palette
+    val cellBg = when {
+        isSelected -> palette.accentSoft.copy(alpha = 0.7f)
+        isHighlighted -> palette.accentSoft.copy(alpha = 0.85f)
+        else -> palette.surfaceElevated
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(GridCellShape)
-            .background(if (isSelected) palette.accentSoft.copy(alpha = 0.7f) else palette.surfaceElevated)
+            .background(cellBg)
+            .let { m ->
+                if (isHighlighted) m.border(1.5.dp, palette.accent, GridCellShape) else m
+            }
             .combinedClickable(
                 onClick = { onItemClick(node) },
                 onLongClick = { onItemLongClick(node) }
@@ -525,6 +617,35 @@ private fun FileGridCell(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
+        if (showLocateFolder && onLocateFolder != null) {
+            val relParent = remember(node.parentPath, searchRootPath) {
+                FastFileSearchEngine.formatRelativeParentPath(node.parentPath, searchRootPath)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.accentSoft)
+                    .clickable { onLocateFolder(node) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = "打开所在文件夹",
+                    tint = palette.accent,
+                    modifier = Modifier.size(11.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = relParent.ifEmpty { "打开目录" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

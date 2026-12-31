@@ -230,72 +230,15 @@ class PosixLocalEngine(
         showHidden: Boolean,
         maxResults: Int
     ): List<FileNode> = withContext(Dispatchers.IO) {
-        val normalized = PathRouter.normalize(rootPath)
-        val root = Paths.get(normalized)
-        if (!Files.exists(root) || !Files.isDirectory(root)) return@withContext emptyList()
-        val needle = query.trim().lowercase()
+        val needle = query.trim()
         if (needle.isEmpty()) return@withContext emptyList()
-
-        val results = ArrayList<FileNode>(minOf(maxResults, 64))
-        try {
-            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (results.size >= maxResults) return FileVisitResult.TERMINATE
-                    if (dir == root) return FileVisitResult.CONTINUE
-                    val name = dir.fileName?.toString() ?: return FileVisitResult.CONTINUE
-                    val hidden = name.startsWith(".")
-                    if (!showHidden && hidden) return FileVisitResult.SKIP_SUBTREE
-                    if (name.lowercase().contains(needle)) {
-                        results.add(
-                            FileNode(
-                                path = dir.toString(),
-                                name = name,
-                                parentPath = dir.parent?.toString().orEmpty(),
-                                isDirectory = true,
-                                size = -1L,
-                                lastModified = attrs.lastModifiedTime().toMillis(),
-                                extension = "",
-                                isHidden = hidden,
-                                isSymlink = attrs.isSymbolicLink,
-                                backend = backendTag
-                            )
-                        )
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (results.size >= maxResults) return FileVisitResult.TERMINATE
-                    val name = file.fileName?.toString() ?: return FileVisitResult.CONTINUE
-                    val hidden = name.startsWith(".")
-                    if (!showHidden && hidden) return FileVisitResult.CONTINUE
-                    if (name.lowercase().contains(needle)) {
-                        results.add(
-                            FileNode(
-                                path = file.toString(),
-                                name = name,
-                                parentPath = file.parent?.toString().orEmpty(),
-                                isDirectory = false,
-                                size = attrs.size(),
-                                lastModified = attrs.lastModifiedTime().toMillis(),
-                                extension = PathRouter.extensionOf(name, false),
-                                isHidden = hidden,
-                                isSymlink = attrs.isSymbolicLink,
-                                backend = backendTag
-                            )
-                        )
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
-                    return FileVisitResult.CONTINUE
-                }
-            })
-        } catch (_: Exception) {
-            // Return partial matches on cancellation or IO issue
-        }
-        results
+        FastFileSearchEngine.walkPosixParallel(
+            rootPath = rootPath,
+            query = needle,
+            showHidden = showHidden,
+            backendTag = backendTag,
+            maxResults = maxResults
+        )
     }
 
     override suspend fun readTextChunk(path: String, offset: Long, maxBytes: Int): Result<TextChunk> =

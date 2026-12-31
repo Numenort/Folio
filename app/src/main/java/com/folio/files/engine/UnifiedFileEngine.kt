@@ -3,11 +3,14 @@ package com.folio.files.engine
 import android.content.Context
 import android.os.Build
 import android.util.LruCache
+import com.folio.files.data.FinderTagColor
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
+import com.folio.files.model.FileSearchFilter
 import com.folio.files.model.StorageBackend
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
@@ -269,6 +272,36 @@ class UnifiedFileEngine(
         val norm = PathRouter.normalize(rootPath)
         val engine = resolveReadEngine(norm)
         return engine.search(norm, query, showHidden, maxResults)
+    }
+
+    fun canIncludeRestrictedInSearch(rootPath: String): Boolean {
+        if (!shizukuEngine.isReady()) return false
+        return FastFileSearchEngine.restrictedSubRootsUnder(rootPath, allowedRootsProvider()).isNotEmpty()
+    }
+
+    fun searchStreaming(
+        rootPath: String,
+        query: String,
+        showHidden: Boolean,
+        filter: FileSearchFilter = FileSearchFilter(),
+        tagsByPath: Map<String, Set<FinderTagColor>> = emptyMap(),
+        includeRestrictedApps: Boolean = false,
+        maxResults: Int = 500
+    ): Flow<FastSearchProgress> {
+        return FastFileSearchEngine.searchStreaming(
+            context = context,
+            rootPath = rootPath,
+            query = query,
+            showHidden = showHidden,
+            filter = filter,
+            tagsByPath = tagsByPath,
+            allowedRoots = allowedRootsProvider(),
+            shizukuEngine = shizukuEngine,
+            safEngine = safEngine,
+            includeRestrictedApps = includeRestrictedApps,
+            appLabelLookup = appLabelLookup,
+            maxResults = maxResults
+        )
     }
 
     override suspend fun readTextChunk(path: String, offset: Long, maxBytes: Int): Result<TextChunk> {

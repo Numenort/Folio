@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Info
@@ -242,6 +243,8 @@ private fun SheetSwitchRow(
 fun ItemContextMenuSheet(
     node: FileNode,
     isPinned: Boolean,
+    showLocateFolder: Boolean = false,
+    onLocateFolder: () -> Unit = {},
     onOpenInNewTab: () -> Unit,
     onOpenInBottomSplit: () -> Unit = {},
     onOpenExternally: () -> Unit,
@@ -296,6 +299,12 @@ fun ItemContextMenuSheet(
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), thickness = 0.5.dp, color = palette.hairline)
+
+            if (showLocateFolder) {
+                ContextMenuRow(Icons.Rounded.FolderOpen, "打开所在文件夹", palette.accent) {
+                    onDismiss(); onLocateFolder()
+                }
+            }
 
             if (node.isDirectory) {
                 ContextMenuRow(Icons.Rounded.Tab, "在新标签页中打开", palette.textPrimary) {
