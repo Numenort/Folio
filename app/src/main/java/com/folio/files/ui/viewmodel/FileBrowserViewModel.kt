@@ -4128,10 +4128,36 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleSelectUpdateRelease(tagName: String) {
+        var needsAssetLookup = false
         _uiState.update { cur ->
             val upd = cur.appUpdateState
             val next = if (upd.selectedTag == tagName) null else tagName
+            if (next != null) {
+                val target = upd.releases.firstOrNull { it.tagName == next }
+                if (target != null && !target.assetChecked) {
+                    needsAssetLookup = true
+                }
+            }
             cur.copy(appUpdateState = upd.copy(selectedTag = next))
+        }
+        if (needsAssetLookup) {
+            resolveReleaseAssetLazily(tagName)
+        }
+    }
+
+    private fun resolveReleaseAssetLazily(tagName: String) {
+        viewModelScope.launch {
+            val asset = GitHubUpdateEngine.fetchReleaseAssetForTag(tagName)
+            _uiState.update { cur ->
+                val updatedList = cur.appUpdateState.releases.map { rel ->
+                    if (rel.tagName == tagName) {
+                        rel.copy(releaseApk = asset, assetChecked = true)
+                    } else {
+                        rel
+                    }
+                }
+                cur.copy(appUpdateState = cur.appUpdateState.copy(releases = updatedList))
+            }
         }
     }
 
@@ -4148,12 +4174,13 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         updateCheckJob = viewModelScope.launch {
-            val result = GitHubUpdateEngine.fetchReleases(
+            val result = GitHubUpdateEngine.fetchReleasesSmart(
                 userAgent = "Folio-Android/${BuildConfig.VERSION_NAME}",
                 connectTimeoutMs = if (silent) 5_000 else 9_000,
                 readTimeoutMs = if (silent) 7_000 else 15_000
             )
-            result.onSuccess { releases ->
+            result.onSuccess { fetched ->
+                val releases = fetched.releases
                 val newestAvailable = releases.firstOrNull { rel ->
                     GitHubUpdateEngine.relationToCurrent(rel.versionName, BuildConfig.VERSION_NAME) == VersionRelation.NEWER &&
                         rel.releaseApk != null &&
@@ -4169,6 +4196,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                         appUpdateState = prev.copy(
                             isLoading = false,
                             releases = releases,
+                            sourceLabel = fetched.sourceLabel,
                             latestAvailableRelease = newestAvailable,
                             selectedTag = defaultExpanded,
                             errorMessage = null
@@ -4179,7 +4207,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 if (!silent) {
                     val raw = err.message.orEmpty()
                     val friendly = when {
-                        raw.contains("HTTP ") || raw.contains("GitHub") -> raw
+                        raw.contains("GitHub") -> raw
                         else -> "连接 GitHub 超时或失败，请确认设备已开启可访问 GitHub 的外网环境。（$raw）"
                     }
                     _uiState.update { cur ->
@@ -4196,46 +4224,63 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun downloadReleaseUpdate(release: GitHubReleaseItem) {
-        val asset = release.releaseApk
-        if (asset == null) {
-            emitToast("该版本暂未提供 Release 安装包")
-            return
-        }
-        if (asset.isUnsigned) {
-            emitToast("该版本仅为未签名包，无法直接安装")
-            return
-        }
         updateDownloadJob?.cancel()
         updateDownloadCancelled.set(false)
-        val relation = GitHubUpdateEngine.relationToCurrent(release.versionName, BuildConfig.VERSION_NAME)
-        val isOlder = relation == VersionRelation.OLDER
-        val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val targetFile = File(ApkInstallerHelper.updateCacheDir(app), "Folio_${safeTag}_${asset.name}")
-
-        _uiState.update { cur ->
-            cur.copy(
-                appUpdateState = cur.appUpdateState.copy(
-                    downloadingTag = release.tagName,
-                    downloadingFileName = asset.name,
-                    downloadedBytes = 0L,
-                    totalBytes = asset.sizeBytes,
-                    speedBytesPerSec = 0L,
-                    readyApkFile = null,
-                    readyApkTag = null,
-                    readyApkFileName = null,
-                    readyApkIsOlder = isOlder,
-                    needsInstallPermission = false,
-                    errorMessage = null
-                )
-            )
-        }
 
         updateDownloadJob = viewModelScope.launch {
+            val asset = if (release.assetChecked) {
+                release.releaseApk
+            } else {
+                emitToast("正在获取 ${release.tagName} 安装包信息...")
+                val resolved = GitHubUpdateEngine.fetchReleaseAssetForTag(release.tagName)
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdateState = cur.appUpdateState.copy(
+                            releases = cur.appUpdateState.releases.map { r ->
+                                if (r.tagName == release.tagName) r.copy(releaseApk = resolved, assetChecked = true) else r
+                            }
+                        )
+                    )
+                }
+                resolved
+            }
+
+            if (asset == null) {
+                emitToast("该版本暂未提供 Release 安装包")
+                return@launch
+            }
+            if (asset.isUnsigned) {
+                emitToast("该版本仅为未签名包，无法直接安装")
+                return@launch
+            }
+
+            val relation = GitHubUpdateEngine.relationToCurrent(release.versionName, BuildConfig.VERSION_NAME)
+            val isOlder = relation == VersionRelation.OLDER
+            val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val targetFile = File(ApkInstallerHelper.updateCacheDir(app), "Folio_${safeTag}_${asset.name}")
+
+            _uiState.update { cur ->
+                cur.copy(
+                    appUpdateState = cur.appUpdateState.copy(
+                        downloadingTag = release.tagName,
+                        downloadingFileName = asset.name,
+                        downloadedBytes = 0L,
+                        totalBytes = asset.sizeBytes,
+                        speedBytesPerSec = 0L,
+                        readyApkFile = null,
+                        readyApkTag = null,
+                        readyApkFileName = null,
+                        readyApkIsOlder = isOlder,
+                        needsInstallPermission = false,
+                        errorMessage = null
+                    )
+                )
+            }
+
             val result = GitHubUpdateEngine.downloadApk(
                 url = asset.downloadUrl,
                 targetFile = targetFile,
                 expectedSize = asset.sizeBytes,
-                userAgent = "Folio-Android/${BuildConfig.VERSION_NAME}",
                 isCancelled = { updateDownloadCancelled.get() },
                 onProgress = { dl, total, bps ->
                     _uiState.update { cur ->

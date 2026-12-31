@@ -56,6 +56,9 @@
 
 ## 版本更新历史（Changelog）
 
+### v1.9.5
+- **免 API 限流三层更新通道**：彻底解决代理共享出口 IP 触发 `api.github.com` HTTP 403（60 次/小时）限流问题；主通道改为与浏览器同域的 `github.com/.../releases.atom` + `expanded_assets/<tag>`，辅以 Releases 网页直接解析与 REST API 兜底，支持历史版本展开时按需探测 Release 安装包。
+
 ### v1.9.4
 - **应用内 GitHub 版本列表与自主选版更新**：侧边栏新增「检查更新 · 版本列表」（需可访问 GitHub 的外网环境），支持拉取全部 GitHub Release 列表并自动过滤 Debug 包、仅保留签名的 Release 正式版 APK；可展开查看任意版本说明、自由选择目标版本、实时显示下载进度/网速、校验 APK 文件头并直接唤起系统安装器（授权未知来源返回后自动继续安装），亦支持另存到 `Download` 与开关「启动时静默检查新版本」。
 - **GitHub Release 产物精简**：标签发布工作流收敛为仅上传 Release 正式版 APK，保持 Release 页面简洁。
@@ -129,7 +132,7 @@
 
 本仓库已配置 [Android CI Build](.github/workflows/android-build.yml)：
 
-- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 27 个套件 / 79 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
+- 每次推送到 `main` 分支或提交 PR 时，GitHub 会自动运行全部单元测试（当前 27 个套件 / 82 项测试）并编译 **Debug APK** 与 R8 裁剪后的 **Release APK**。
 - 在 GitHub 仓库的 **Actions → 对应构建记录 → Artifacts** 中可直接下载 `Folio-APK-<run_number>`。
 - 推送版本标签（例如 `git tag v1.9.1 && git push origin v1.9.1`）时，会自动创建 **GitHub Release** 并附上签名 APK。
 - 如需自动产出已签名的 Release APK，可在仓库 `Settings → Secrets and variables → Actions` 中配置以下 4 个 Secret：

@@ -79,6 +79,7 @@ data class AppUpdateUiState(
     val isVisible: Boolean = false,
     val isLoading: Boolean = false,
     val releases: List<GitHubReleaseItem> = emptyList(),
+    val sourceLabel: String = "",
     val latestAvailableRelease: GitHubReleaseItem? = null,
     val selectedTag: String? = null,
     val autoCheckEnabled: Boolean = true,
@@ -178,7 +179,11 @@ fun AppUpdateOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "当前 v${BuildConfig.VERSION_NAME} · 仅拉取 Release 正式版（需外网）",
+                        text = if (state.sourceLabel.isNotBlank()) {
+                            "当前 v${BuildConfig.VERSION_NAME} · ${state.sourceLabel}"
+                        } else {
+                            "当前 v${BuildConfig.VERSION_NAME} · 仅拉取 Release 正式版（免 API 限流）"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textMuted,
                         maxLines = 1,
@@ -823,6 +828,13 @@ private fun ReleaseVersionCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+            } else if (!release.assetChecked) {
+                Text(
+                    text = if (isExpanded) "正在检测 Release 安装包..." else "点此展开并检测 Release 安装包",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    modifier = Modifier.weight(1f)
+                )
             } else {
                 Text(
                     text = "该版本未附带 Release APK 安装包",
@@ -904,9 +916,10 @@ private fun ReleaseVersionCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (apk != null) {
+                    if (apk != null || !release.assetChecked) {
                         val actionText = when {
                             isThisDownloading -> "正在下载..."
+                            apk == null -> "检测并下载 ${release.tagName}"
                             isNewer -> "下载并更新 ${release.tagName}"
                             isCurrent -> "重新下载安装"
                             else -> "下载 ${release.tagName}"
@@ -914,7 +927,7 @@ private fun ReleaseVersionCard(
                         if (isNewer) {
                             Button(
                                 onClick = onDownload,
-                                enabled = !isAnyDownloading && !apk.isUnsigned,
+                                enabled = !isAnyDownloading && apk?.isUnsigned != true,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -929,7 +942,7 @@ private fun ReleaseVersionCard(
                         } else {
                             FilledTonalButton(
                                 onClick = onDownload,
-                                enabled = !isAnyDownloading && !apk.isUnsigned,
+                                enabled = !isAnyDownloading && apk?.isUnsigned != true,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = palette.surfaceSubtle,

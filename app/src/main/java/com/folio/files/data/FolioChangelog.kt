@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 23,
+            versionName = "1.9.5",
+            title = "更新源升级为免 API 限流通道（彻底解决 HTTP 403）",
+            highlights = listOf(
+                "彻底绕开 GitHub REST API 共享外网 IP 每小时 60 次的 HTTP 403 限流：主通道升级为与浏览器同域的 GitHub 官方 Atom 订阅（releases.atom）+ 轻量附件片段（expanded_assets），只要浏览器能打开 GitHub 即可流畅拉取全部版本列表与 Release 正式版 APK",
+                "新增三层自动容灾回退链路：GitHub 主站 Atom → GitHub Releases 网页直接解析 → GitHub API 兜底；展开更早历史版本时支持按需探测安装包并自动兼容多跳下载重定向",
+                "修复近似体积显示导致的下载校验边界问题，严格以实际文件头（PK）与 CDN 返回的准确字节数校验安装包完整性"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 22,
             versionName = "1.9.4",
             title = "应用内 GitHub 版本列表 & 自主选版更新",
