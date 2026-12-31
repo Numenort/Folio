@@ -1,5 +1,6 @@
 package com.folio.files.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,11 +25,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,21 +56,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.files.lan.LanServerState
 import com.folio.files.lan.LanTransferDirection
+import com.folio.files.lan.QrCodeGenerator
 import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.util.FileFormatters
 
 /**
- * Full-screen Phone Control Panel for zero-client LAN Web Transfer (Android <-> Mac / Windows).
+ * Full-screen Phone Control Panel for zero-client LAN Web Transfer & WebDAV Workstation
+ * (Android <-> Mac / Windows / Tablet).
  */
 @Composable
 fun LanTransferOverlay(
@@ -80,7 +92,11 @@ fun LanTransferOverlay(
     onSwitchScope: (shareWholeStorage: Boolean) -> Unit,
     onTogglePin: (Boolean) -> Unit,
     onRegeneratePin: () -> Unit,
+    onRegenerateQr: () -> Unit,
     onToggleReadOnly: (Boolean) -> Unit,
+    onToggleWebDav: (Boolean) -> Unit,
+    onSelectIdleTimeout: (Int) -> Unit,
+    onKickClient: (String) -> Unit,
     onSendClipboard: (String) -> Unit,
     onCopiedToast: (String) -> Unit
 ) {
@@ -96,6 +112,7 @@ fun LanTransferOverlay(
             }
         )
     }
+    var showQrExpanded by remember { mutableStateOf(true) }
     var clipDraft by remember { mutableStateOf(serverState.clipboardText) }
     LaunchedEffect(serverState.clipboardText) {
         clipDraft = serverState.clipboardText
@@ -126,7 +143,7 @@ fun LanTransferOverlay(
                     color = palette.textPrimary
                 )
                 Text(
-                    text = "内置轻量 Web 服务 · 电脑浏览器直连，无需装客户端",
+                    text = "Web 浏览器直连 + 原生 WebDAV 挂载磁盘，零客户端",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textMuted
                 )
@@ -167,7 +184,27 @@ fun LanTransferOverlay(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Hero Power + URL Card
+            // Auto-stopped gentle banner
+            if (!serverState.isRunning && !serverState.autoStoppedMessage.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = serverState.autoStoppedMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.accent
+                    )
+                }
+            }
+
+            // Hero Power + URL + QR Code Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -200,7 +237,7 @@ fun LanTransferOverlay(
                         )
                         Text(
                             text = if (serverState.isRunning) {
-                                "在 Mac Safari/Chrome 或 Windows Edge/Chrome 输入下方地址"
+                                "浏览器打开下方地址、扫码免密直连，或通过 WebDAV 挂载为本地磁盘"
                             } else {
                                 "确保手机与 Mac / Windows 处于同一 Wi-Fi 或连接手机热点"
                             },
@@ -255,6 +292,75 @@ fun LanTransferOverlay(
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "复制地址", tint = palette.accent, modifier = Modifier.size(18.dp))
                             }
                         }
+
+                        // One-time Scannable QR Code Section
+                        if (serverState.qrAuthUrl.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.surfaceSubtle)
+                                    .padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showQrExpanded = !showQrExpanded },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (serverState.pinEnabled) "扫码免输地址与 PIN（一次性有效）" else "扫码直连二维码",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (showQrExpanded) "收起" else "展开",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent
+                                    )
+                                }
+                                if (showQrExpanded) {
+                                    Spacer(Modifier.height(10.dp))
+                                    QrCodeBox(
+                                        content = serverState.qrAuthUrl,
+                                        sizeDp = 168.dp
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (serverState.pinEnabled) {
+                                            OutlinedButton(
+                                                onClick = onRegenerateQr,
+                                                shape = RoundedCornerShape(9.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("刷新二维码", fontSize = 12.sp)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                clipboardManager.setText(AnnotatedString(serverState.qrAuthUrl))
+                                                onCopiedToast("已复制一键免密直连链接")
+                                            },
+                                            shape = RoundedCornerShape(9.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("复制免密链接", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         Row(
                             modifier = Modifier
@@ -287,7 +393,7 @@ fun LanTransferOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("访问 PIN 验证码", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                Text("访问 PIN 验证码（Web / WebDAV 通用）", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
                                 Text(
                                     text = serverState.pinCode.toCharArray().joinToString(" "),
                                     fontFamily = FontFamily.Monospace,
@@ -325,7 +431,145 @@ fun LanTransferOverlay(
                 }
             }
 
-            // Share Scope & Security Card
+            // WebDAV Native Disk Mount Card (macOS Finder / Windows Explorer)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surfaceElevated)
+                    .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.FolderShared, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("WebDAV 无线挂载为电脑本地磁盘", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                        Text("支持 Mac 访达 (Cmd+K) 与 Windows 映射网络驱动器", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    }
+                    Switch(checked = serverState.webDavEnabled, onCheckedChange = onToggleWebDav)
+                }
+                if (serverState.isRunning && serverState.webDavEnabled && serverState.webDavUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceSubtle)
+                            .clickable {
+                                clipboardManager.setText(AnnotatedString(serverState.webDavUrl))
+                                onCopiedToast("已复制 WebDAV 挂载地址")
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = serverState.webDavUrl,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent
+                            )
+                            Text(
+                                text = if (serverState.pinEnabled) {
+                                    "账号：${serverState.webDavUsername}   密码：${serverState.pinCode}"
+                                } else {
+                                    "已关闭 PIN，可直接以「客人 / 匿名」身份挂载"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = palette.accent, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+
+            // Connected Clients Management Card
+            if (serverState.isRunning) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surfaceElevated)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Computer, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "已连接设备 (${serverState.connectedClients.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (serverState.activeTransfers > 0) {
+                            Text(
+                                text = "传输中 (${serverState.activeTransfers})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.success
+                            )
+                        }
+                    }
+                    if (serverState.connectedClients.isEmpty()) {
+                        Text(
+                            text = "暂无已认证设备接入，电脑打开网址或挂载 WebDAV 后会显示在这里",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textMuted
+                        )
+                    } else {
+                        serverState.connectedClients.forEachIndexed { idx, client ->
+                            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(palette.accentSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (client.viaWebDav) Icons.Rounded.FolderShared else Icons.Rounded.Devices,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = client.deviceLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${client.ip} · 最近活跃 ${FileFormatters.formatRelativeDate(client.lastSeenAtMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted
+                                    )
+                                }
+                                TextButton(onClick = { onKickClient(client.id) }) {
+                                    Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("断开", color = palette.danger, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Share Scope, Security & Idle Auto-Stop Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,7 +579,7 @@ fun LanTransferOverlay(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("共享范围与安全", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                Text("共享范围、安全与省电", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
                 Text(
                     text = "共享路径：${if (shareWholeStorage) primaryRootPath else currentFolderPath}",
                     style = MaterialTheme.typography.labelSmall,
@@ -393,10 +637,49 @@ fun LanTransferOverlay(
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 LanToggleRow(
                     title = "仅只读模式",
-                    subtitle = "开启后电脑端只能浏览和下载，禁止上传、改名或删除",
+                    subtitle = "开启后电脑端只能浏览和下载，禁止上传、改名、编辑或删除",
                     checked = serverState.readOnly,
                     onCheckedChange = onToggleReadOnly
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+                // Idle Auto-Stop selector
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Timer, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("无操作自动停服（省电防忘关）", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    }
+                    val presets = listOf(0 to "关闭", 10 to "10分", 15 to "15分", 30 to "30分", 60 to "60分")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceSubtle)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        presets.forEach { (mins, label) ->
+                            val selected = serverState.idleTimeoutMinutes == mins
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.surfaceElevated else Color.Transparent)
+                                    .clickable { onSelectIdleTimeout(mins) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Bidirectional Clipboard Card
@@ -486,7 +769,7 @@ fun LanTransferOverlay(
                     }
                     if (serverState.recentLogs.isEmpty()) {
                         Text(
-                            text = "等待 Mac / Windows 浏览器连接...",
+                            text = "等待 Mac / Windows 浏览器或 WebDAV 客户端连接...",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textMuted
                         )
@@ -533,6 +816,48 @@ fun LanTransferOverlay(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun QrCodeBox(
+    content: String,
+    sizeDp: Dp
+) {
+    val matrix = remember(content) {
+        runCatching { QrCodeGenerator.encode(content) }.getOrNull()
+    } ?: return
+
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White)
+            .padding(10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val quiet = 2
+            val total = matrix.size + quiet * 2
+            val cell = minOf(size.width, size.height) / total.toFloat()
+            val offsetX = (size.width - cell * total) / 2f
+            val offsetY = (size.height - cell * total) / 2f
+            val darkColor = Color(0xFF0F172A)
+            for (y in 0 until matrix.size) {
+                for (x in 0 until matrix.size) {
+                    if (matrix.get(x, y)) {
+                        drawRect(
+                            color = darkColor,
+                            topLeft = Offset(
+                                x = offsetX + (x + quiet) * cell,
+                                y = offsetY + (y + quiet) * cell
+                            ),
+                            size = Size(cell + 0.35f, cell + 0.35f)
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -651,7 +651,11 @@ private fun FolioBrowserScreen(
                 onSwitchScope = viewModel::switchLanScope,
                 onTogglePin = viewModel::setLanPinEnabled,
                 onRegeneratePin = viewModel::regenerateLanPin,
+                onRegenerateQr = viewModel::regenerateLanQrToken,
                 onToggleReadOnly = viewModel::setLanReadOnly,
+                onToggleWebDav = viewModel::setLanWebDavEnabled,
+                onSelectIdleTimeout = viewModel::setLanIdleTimeoutMinutes,
+                onKickClient = viewModel::kickLanClient,
                 onSendClipboard = viewModel::setLanClipboard,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
             )

@@ -1010,6 +1010,28 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         emitToast("已更新 PIN 码：$newPin（已断开旧会话）")
     }
 
+    fun regenerateLanQrToken() {
+        lanController.regenerateQrToken()
+        emitToast("已刷新一次性免密登录二维码")
+    }
+
+    fun setLanWebDavEnabled(enabled: Boolean) {
+        lanController.setWebDavEnabled(enabled)
+        emitToast(if (enabled) "已开启 WebDAV 磁盘挂载服务" else "已关闭 WebDAV 挂载服务")
+    }
+
+    fun setLanIdleTimeoutMinutes(minutes: Int) {
+        lanController.setIdleTimeoutMinutes(minutes)
+        val desc = if (minutes <= 0) "已关闭无操作自动停服" else "已设为无传输 $minutes 分钟后自动停服"
+        emitToast(desc)
+    }
+
+    fun kickLanClient(clientId: String) {
+        if (lanController.kickClient(clientId)) {
+            emitToast("已断开该设备连接")
+        }
+    }
+
     fun setLanReadOnly(readOnly: Boolean) {
         lanController.setReadOnly(readOnly)
     }

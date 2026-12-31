@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -19,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import androidx.exifinterface.media.ExifInterface
 import com.folio.files.FolioApplication
 import com.folio.files.MainActivity
+import com.folio.files.util.PhotoExifHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -63,8 +66,84 @@ class LanTransferController(
         webHtmlProvider = { cachedHtml },
         allowedTrashRootsProvider = allowedRootsProvider,
         onFilesChanged = { dirPath -> _changedDirs.tryEmit(dirPath) },
-        thumbnailProvider = ::generateMediaThumbnail
+        thumbnailProvider = ::generateMediaThumbnail,
+        mediaInfoProvider = ::extractMediaInfo,
+        onAutoIdleStopped = {
+            thumbCache.evictAll()
+            runCatching { context.stopService(Intent(context, LanTransferService::class.java)) }
+        }
     )
+
+    private fun extractMediaInfo(file: File): Map<String, Any?>? {
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val info = LinkedHashMap<String, Any?>()
+        if (ext in IMAGE_THUMB_EXTS || ext == "dng" || ext == "avif" || ext == "svg") {
+            val exif = runCatching { runBlocking { PhotoExifHelper.readExif(file).getOrNull() } }.getOrNull()
+            if (exif != null) {
+                info["kind"] = "image"
+                exif.dimensions?.let { info["dimensions"] = it }
+                exif.cameraModel?.let { info["camera"] = it }
+                exif.lensModel?.let { info["lens"] = it }
+                exif.exposureSummary?.let { info["exposure"] = it }
+                exif.dateTimeOriginal?.let { info["takenAt"] = it }
+                info["hasGps"] = exif.hasGps
+                exif.gpsFormatted?.let { info["gps"] = it }
+            } else {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    info["kind"] = "image"
+                    info["dimensions"] = "${opts.outWidth} × ${opts.outHeight}"
+                }
+            }
+            return info.ifEmpty { null }
+        }
+
+        if (ext in VIDEO_THUMB_EXTS || ext in AUDIO_INFO_EXTS) {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(file.absolutePath)
+                val isVideo = ext in VIDEO_THUMB_EXTS
+                info["kind"] = if (isVideo) "video" else "audio"
+                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durMs != null && durMs > 0L) info["durationMs"] = durMs
+                val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                if (bitrate != null && bitrate > 0L) info["bitrateBps"] = bitrate
+                if (isVideo) {
+                    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                    val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (w != null && h != null && w > 0 && h > 0) {
+                        val (dw, dh) = if (rot == 90 || rot == 270) h to w else w to h
+                        info["dimensions"] = "$dw × $dh"
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val frames = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
+                        if (frames != null && durMs != null && durMs > 0L) {
+                            val fps = (frames * 1000.0) / durMs.toDouble()
+                            if (fps in 1.0..240.0) info["fps"] = String.format(java.util.Locale.US, "%.1f fps", fps)
+                        }
+                    }
+                }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { info["title"] = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { info["artist"] = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { info["album"] = it }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()
+                        ?.let { info["sampleRateHz"] = it }
+                }
+                info.ifEmpty { null }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        return null
+    }
 
     private fun generateMediaThumbnail(file: File, maxDim: Int): ByteArray? {
         val ext = file.name.substringAfterLast('.', "").lowercase()
@@ -148,6 +227,7 @@ class LanTransferController(
     companion object {
         private val IMAGE_THUMB_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif")
         private val VIDEO_THUMB_EXTS = setOf("mp4", "mkv", "mov", "webm", "m4v", "3gp", "avi")
+        private val AUDIO_INFO_EXTS = setOf("mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma")
     }
 
     val state: StateFlow<LanServerState> = server.state
@@ -195,6 +275,14 @@ class LanTransferController(
     )
 
     fun regeneratePin(): String = server.regeneratePin()
+
+    fun regenerateQrToken(): String = server.regenerateQrToken()
+
+    fun setWebDavEnabled(enabled: Boolean) = server.updateSettings(webDavEnabled = enabled)
+
+    fun setIdleTimeoutMinutes(minutes: Int) = server.updateSettings(idleTimeoutMinutes = minutes)
+
+    fun kickClient(clientId: String): Boolean = server.kickClient(clientId)
 
     fun setClipboardText(text: String) = server.setClipboardText(text)
 }

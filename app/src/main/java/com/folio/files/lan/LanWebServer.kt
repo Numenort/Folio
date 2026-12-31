@@ -30,7 +30,9 @@ import java.net.Socket
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -57,41 +59,61 @@ data class LanTransferLogEntry(
 )
 
 @Immutable
+data class LanConnectedClient(
+    val id: String,
+    val ip: String,
+    val deviceLabel: String,
+    val viaWebDav: Boolean = false,
+    val connectedAtMs: Long = System.currentTimeMillis(),
+    val lastSeenAtMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
 data class LanServerState(
     val isRunning: Boolean = false,
     val port: Int = 8899,
     val urls: List<String> = emptyList(),
+    val qrAuthUrl: String = "",
+    val webDavEnabled: Boolean = true,
+    val webDavUrl: String = "",
+    val webDavUsername: String = "folio",
     val sharedRootPath: String = "",
     val sharedRootLabel: String = "内部存储",
     val pinEnabled: Boolean = true,
     val pinCode: String = "",
     val readOnly: Boolean = false,
+    val idleTimeoutMinutes: Int = 15,
     val activeTransfers: Int = 0,
     val bytesSent: Long = 0L,
     val bytesReceived: Long = 0L,
     val clipboardText: String = "",
+    val connectedClients: List<LanConnectedClient> = emptyList(),
     val recentLogs: List<LanTransferLogEntry> = emptyList(),
+    val autoStoppedMessage: String? = null,
     val error: String? = null
 )
 
 /**
- * Pure-JDK, zero-dependency embedded HTTP/1.1 LAN file-transfer server compatible with
- * macOS (Safari / Chrome / Edge) and Windows (Edge / Chrome / Firefox).
+ * Pure-JDK, zero-dependency embedded HTTP/1.1 + WebDAV LAN file-transfer server compatible with
+ * macOS (Safari / Chrome / Finder Cmd+K) and Windows (Edge / Chrome / Explorer Map Network Drive).
  *
  * Highlights:
- * - Constant ~256 KB memory streaming uploads (supports multi-GB files & whole folders)
+ * - Constant ~256 KB memory streaming uploads (3x concurrent from Web UI, rename/overwrite/skip conflicts)
+ * - Built-in RFC 4918 WebDAV at `/dav` for native Finder / Explorer disk mounting
  * - HTTP Range (206 Partial Content) resumable downloads & inline media playback
- * - RFC 5987 UTF-8 Content-Disposition (no garbled Chinese filenames on Windows/macOS)
- * - On-the-fly chunked streaming ZIP batch downloads (ZERO temp disk space on phone!)
- * - Optional 4-digit PIN + HttpOnly session cookie + strict canonical path jailing
- * - Bidirectional Phone <-> Mac/Windows quick clipboard sync
+ * - RFC 5987 UTF-8 Content-Disposition (no garbled Chinese filenames)
+ * - Streaming chunked ZIP batch downloads (ZERO temp disk space on phone)
+ * - Per-device session cookies + one-time QR auto-login + kick client + idle auto-stop watchdog
+ * - Recursive global search, quick shortcuts, move/copy, online text save, thumbnails & media info
  */
 class LanWebServer(
     private val deviceName: String,
     private val webHtmlProvider: () -> ByteArray,
     private val allowedTrashRootsProvider: () -> List<String>,
     private val onFilesChanged: (String) -> Unit = {},
-    private val thumbnailProvider: ((File, Int) -> ByteArray?)? = null
+    private val thumbnailProvider: ((File, Int) -> ByteArray?)? = null,
+    private val mediaInfoProvider: ((File) -> Map<String, Any?>?)? = null,
+    private val onAutoIdleStopped: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
     val state: StateFlow<LanServerState> = _state.asStateFlow()
@@ -100,6 +122,7 @@ class LanWebServer(
     private val activeTransfers = AtomicInteger(0)
     private val bytesSent = AtomicLong(0L)
     private val bytesReceived = AtomicLong(0L)
+    private val lastActivityMs = AtomicLong(System.currentTimeMillis())
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -108,31 +131,57 @@ class LanWebServer(
     private var acceptThread: Thread? = null
 
     @Volatile
+    private var idleWatchdogThread: Thread? = null
+
+    @Volatile
     private var workerPool: ExecutorService? = null
 
     @Volatile
-    private var sessionToken: String = UUID.randomUUID().toString().replace("-", "")
+    private var rootDir: File = File("/storage/emulated/0")
 
     @Volatile
-    private var rootDir: File = File("/storage/emulated/0")
+    private var qrOneTimeToken: String = randomToken(18)
+
+    private val activeSessions = ConcurrentHashMap<String, LanConnectedClient>()
+    private val activeClients = ConcurrentHashMap<String, LanConnectedClient>()
+    private val kickedIps = ConcurrentHashMap<String, Long>()
+
+    private val webDavHandler = LanWebDavHandler(
+        rootDirProvider = { rootDir },
+        isReadOnly = { _state.value.readOnly },
+        isRunning = { running.get() },
+        allowedTrashRootsProvider = allowedTrashRootsProvider,
+        onFilesChanged = onFilesChanged,
+        onBeginTransfer = ::beginTransfer,
+        onEndTransfer = ::endTransfer,
+        onSentBytes = ::addSentBytes,
+        onReceivedBytes = ::addReceivedBytes,
+        onLog = ::addLog,
+        copyChunkedInput = ::copyChunkedInput
+    )
 
     fun start(
         sharedRootPath: String,
         sharedRootLabel: String,
         pinEnabled: Boolean = _state.value.pinEnabled,
         readOnly: Boolean = _state.value.readOnly,
+        webDavEnabled: Boolean = _state.value.webDavEnabled,
+        idleTimeoutMinutes: Int = _state.value.idleTimeoutMinutes,
         bindHost: String? = null,
         preferredPort: Int = 8899
     ): Result<LanServerState> {
         if (running.get()) {
-            updateSettings(sharedRootPath, sharedRootLabel, pinEnabled, readOnly)
+            updateSettings(sharedRootPath, sharedRootLabel, pinEnabled, readOnly, webDavEnabled, idleTimeoutMinutes)
             return Result.success(_state.value)
         }
         return runCatching {
             val targetRoot = File(PathRouter.normalize(sharedRootPath))
             require(targetRoot.exists() && targetRoot.isDirectory) { "共享目录不存在或不可访问" }
             rootDir = targetRoot.canonicalFile
-            sessionToken = UUID.randomUUID().toString().replace("-", "")
+            activeSessions.clear()
+            activeClients.clear()
+            kickedIps.clear()
+            qrOneTimeToken = randomToken(18)
             val pin = _state.value.pinCode.ifBlank { generatePin() }
 
             val ss = bindServerSocket(bindHost, preferredPort)
@@ -141,6 +190,7 @@ class LanWebServer(
             bytesSent.set(0L)
             bytesReceived.set(0L)
             activeTransfers.set(0)
+            lastActivityMs.set(System.currentTimeMillis())
 
             val actualPort = ss.localPort
             val ips = if (bindHost != null && bindHost != "0.0.0.0") {
@@ -149,6 +199,7 @@ class LanWebServer(
                 LanNetworkUtils.discoverLanIpv4Addresses()
             }
             val urls = ips.map { "http://$it:$actualPort" }
+            val primaryBase = urls.firstOrNull().orEmpty()
 
             val pool = Executors.newCachedThreadPool { r ->
                 Thread(r, "FolioLanWorker").apply { isDaemon = true }
@@ -161,18 +212,30 @@ class LanWebServer(
             }
             acceptThread = thread
 
+            val watchdog = Thread({ idleWatchdogLoop() }, "FolioLanIdleWatchdog").apply {
+                isDaemon = true
+                start()
+            }
+            idleWatchdogThread = watchdog
+
             val newState = _state.value.copy(
                 isRunning = true,
                 port = actualPort,
                 urls = urls,
+                qrAuthUrl = buildQrUrl(primaryBase, pinEnabled),
+                webDavEnabled = webDavEnabled,
+                webDavUrl = if (primaryBase.isNotEmpty()) "$primaryBase/dav" else "",
                 sharedRootPath = rootDir.absolutePath,
                 sharedRootLabel = sharedRootLabel,
                 pinEnabled = pinEnabled,
                 pinCode = pin,
                 readOnly = readOnly,
+                idleTimeoutMinutes = idleTimeoutMinutes.coerceAtLeast(0),
                 activeTransfers = 0,
                 bytesSent = 0L,
                 bytesReceived = 0L,
+                connectedClients = emptyList(),
+                autoStoppedMessage = null,
                 error = if (urls.isEmpty()) "未检测到局域网 Wi-Fi 或热点 IP，请连接 Wi-Fi 后刷新" else null
             )
             _state.value = newState
@@ -183,18 +246,25 @@ class LanWebServer(
         }
     }
 
-    fun stop() {
+    fun stop(autoStoppedReason: String? = null) {
         running.set(false)
         runCatching { serverSocket?.close() }
         serverSocket = null
         runCatching { workerPool?.shutdownNow() }
         workerPool = null
         acceptThread = null
-        sessionToken = UUID.randomUUID().toString().replace("-", "")
+        runCatching { idleWatchdogThread?.interrupt() }
+        idleWatchdogThread = null
+        activeSessions.clear()
+        activeClients.clear()
+        kickedIps.clear()
+        qrOneTimeToken = randomToken(18)
         _state.update {
             it.copy(
                 isRunning = false,
                 activeTransfers = 0,
+                connectedClients = emptyList(),
+                autoStoppedMessage = autoStoppedReason,
                 error = null
             )
         }
@@ -204,9 +274,13 @@ class LanWebServer(
         if (!running.get()) return
         val port = serverSocket?.localPort ?: _state.value.port
         val ips = LanNetworkUtils.discoverLanIpv4Addresses()
+        val urls = ips.map { ip -> "http://$ip:$port" }
+        val primaryBase = urls.firstOrNull().orEmpty()
         _state.update {
             it.copy(
-                urls = ips.map { ip -> "http://$ip:$port" },
+                urls = urls,
+                qrAuthUrl = buildQrUrl(primaryBase, it.pinEnabled),
+                webDavUrl = if (primaryBase.isNotEmpty()) "$primaryBase/dav" else "",
                 error = if (ips.isEmpty()) "未检测到局域网 Wi-Fi 或热点 IP，请连接同一 Wi-Fi 或开启热点" else null
             )
         }
@@ -216,7 +290,9 @@ class LanWebServer(
         sharedRootPath: String? = null,
         sharedRootLabel: String? = null,
         pinEnabled: Boolean? = null,
-        readOnly: Boolean? = null
+        readOnly: Boolean? = null,
+        webDavEnabled: Boolean? = null,
+        idleTimeoutMinutes: Int? = null
     ) {
         if (sharedRootPath != null) {
             val f = File(PathRouter.normalize(sharedRootPath))
@@ -224,25 +300,97 @@ class LanWebServer(
                 rootDir = f.canonicalFile
             }
         }
+        lastActivityMs.set(System.currentTimeMillis())
         _state.update { cur ->
+            val nextPinEnabled = pinEnabled ?: cur.pinEnabled
+            val primaryBase = cur.urls.firstOrNull().orEmpty()
             cur.copy(
                 sharedRootPath = sharedRootPath?.let { rootDir.absolutePath } ?: cur.sharedRootPath,
                 sharedRootLabel = sharedRootLabel ?: cur.sharedRootLabel,
-                pinEnabled = pinEnabled ?: cur.pinEnabled,
-                readOnly = readOnly ?: cur.readOnly
+                pinEnabled = nextPinEnabled,
+                readOnly = readOnly ?: cur.readOnly,
+                webDavEnabled = webDavEnabled ?: cur.webDavEnabled,
+                idleTimeoutMinutes = idleTimeoutMinutes?.coerceAtLeast(0) ?: cur.idleTimeoutMinutes,
+                qrAuthUrl = buildQrUrl(primaryBase, nextPinEnabled)
             )
         }
     }
 
     fun regeneratePin(): String {
         val next = generatePin()
-        sessionToken = UUID.randomUUID().toString().replace("-", "")
-        _state.update { it.copy(pinCode = next) }
+        activeSessions.clear()
+        activeClients.clear()
+        qrOneTimeToken = randomToken(18)
+        _state.update { cur ->
+            val primaryBase = cur.urls.firstOrNull().orEmpty()
+            cur.copy(
+                pinCode = next,
+                connectedClients = emptyList(),
+                qrAuthUrl = buildQrUrl(primaryBase, cur.pinEnabled)
+            )
+        }
         return next
     }
 
+    fun regenerateQrToken(): String {
+        qrOneTimeToken = randomToken(18)
+        val url = buildQrUrl(_state.value.urls.firstOrNull().orEmpty(), _state.value.pinEnabled)
+        _state.update { it.copy(qrAuthUrl = url) }
+        return url
+    }
+
+    /**
+     * Immediately disconnects a connected desktop/mobile client by revoking its session
+     * and blocking that IP's existing credentials until re-authorized.
+     */
+    fun kickClient(clientId: String): Boolean {
+        val removed = activeClients.remove(clientId)
+        activeSessions.remove(clientId)
+        if (removed != null) {
+            // Also revoke any other sessions belonging to the same client IP & block for 2 minutes unless re-authed via PIN/QR
+            activeSessions.entries.removeIf { it.value.ip == removed.ip }
+            activeClients.entries.removeIf { it.value.ip == removed.ip }
+            kickedIps[removed.ip] = System.currentTimeMillis() + 120_000L
+            emitConnectedClients()
+            addLog(LanTransferDirection.ACTION, "已断开设备连接", "${removed.deviceLabel} (${removed.ip})", removed.ip)
+            return true
+        }
+        return false
+    }
+
     fun setClipboardText(text: String) {
+        lastActivityMs.set(System.currentTimeMillis())
         _state.update { it.copy(clipboardText = text) }
+    }
+
+    private fun buildQrUrl(primaryBase: String, pinEnabled: Boolean): String {
+        if (primaryBase.isEmpty()) return ""
+        return if (pinEnabled) "$primaryBase/?qr=$qrOneTimeToken" else primaryBase
+    }
+
+    private fun idleWatchdogLoop() {
+        while (running.get()) {
+            try {
+                Thread.sleep(15_000L)
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (!running.get()) break
+            val timeoutMin = _state.value.idleTimeoutMinutes
+            if (timeoutMin <= 0) continue
+            if (activeTransfers.get() > 0) {
+                lastActivityMs.set(System.currentTimeMillis())
+                continue
+            }
+            val idleMs = System.currentTimeMillis() - lastActivityMs.get()
+            if (idleMs >= timeoutMin * 60_000L) {
+                val msg = "连续 $timeoutMin 分钟无访问，已自动关闭局域网服务以省电"
+                addLog(LanTransferDirection.ACTION, "空闲自动停止", msg, "local")
+                stop(autoStoppedReason = msg)
+                runCatching { onAutoIdleStopped() }
+                break
+            }
+        }
     }
 
     private fun bindServerSocket(bindHost: String?, preferredPort: Int): ServerSocket {
@@ -278,6 +426,7 @@ class LanWebServer(
         try {
             socket.tcpNoDelay = true
             socket.soTimeout = 30_000
+            lastActivityMs.set(System.currentTimeMillis())
             val input = BufferedInputStream(socket.getInputStream(), 256 * 1024)
             val output = BufferedOutputStream(socket.getOutputStream(), 256 * 1024)
 
@@ -311,20 +460,60 @@ class LanWebServer(
                 output.flush()
             }
 
+            val userAgent = headers["user-agent"].orEmpty()
+
+            // --- Route 1: WebDAV mounted at /dav and /dav/... ---
+            if (path == "/dav" || path.startsWith("/dav/")) {
+                if (!_state.value.webDavEnabled) {
+                    sendEmpty(output, 404, "Not Found")
+                    return
+                }
+                if (method != "OPTIONS" && !isWebDavAuthorized(headers, clientIp, userAgent)) {
+                    sendWebDavUnauthorized(output)
+                    return
+                }
+                if (method == "PUT" || method == "GET") socket.soTimeout = 180_000
+                webDavHandler.handle(method, path, headers, input, output, clientIp)
+                return
+            }
+
             if (method == "OPTIONS") {
                 sendEmpty(output, 204, "No Content")
                 return
             }
 
-            // Public routes
+            // --- Route 2: Public Web Routes + One-Time QR Auto-Login ---
             when {
                 (method == "GET" || method == "HEAD") && (path == "/" || path == "/index.html") -> {
+                    val qrParam = query["qr"]
+                    if (!qrParam.isNullOrBlank() && qrParam == qrOneTimeToken) {
+                        kickedIps.remove(clientIp)
+                        val sid = mintSession(clientIp, userAgent, viaWebDav = false)
+                        // Rotate one-time QR token immediately so each scan is single-use
+                        qrOneTimeToken = randomToken(18)
+                        _state.update { cur ->
+                            cur.copy(qrAuthUrl = buildQrUrl(cur.urls.firstOrNull().orEmpty(), cur.pinEnabled))
+                        }
+                        addLog(LanTransferDirection.ACTION, "扫码免密登录", parseUserAgentLabel(userAgent, false), clientIp)
+                        val cookie = "folio_sid=$sid; Path=/; HttpOnly; SameSite=Lax"
+                        val redirect = buildString {
+                            append("HTTP/1.1 302 Found\r\n")
+                            append("Location: /\r\n")
+                            append("Set-Cookie: ").append(cookie).append("\r\n")
+                            append("Cache-Control: no-store\r\n")
+                            append("Content-Length: 0\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        output.write(redirect.toByteArray(StandardCharsets.ISO_8859_1))
+                        output.flush()
+                        return
+                    }
                     val html = webHtmlProvider()
                     sendBytes(output, 200, "OK", "text/html; charset=utf-8", html, headOnly = method == "HEAD")
                     return
                 }
                 method == "GET" && path == "/api/info" -> {
-                    val authed = isAuthorized(headers, query)
+                    val authed = isAuthorized(headers, query, clientIp, userAgent)
                     val st = _state.value
                     val obj = LinkedHashMap<String, Any?>().apply {
                         put("deviceName", deviceName)
@@ -332,6 +521,10 @@ class LanWebServer(
                         put("pinRequired", st.pinEnabled)
                         put("authenticated", authed)
                         put("readOnly", st.readOnly)
+                        put("webDavEnabled", st.webDavEnabled)
+                        put("webDavUrl", st.webDavUrl)
+                        put("webDavUsername", st.webDavUsername)
+                        put("idleTimeoutMinutes", st.idleTimeoutMinutes)
                         put("freeBytes", runCatching { rootDir.usableSpace }.getOrDefault(0L))
                         put("totalBytes", runCatching { rootDir.totalSpace }.getOrDefault(0L))
                         if (authed) {
@@ -346,7 +539,9 @@ class LanWebServer(
                     val submittedPin = runCatching { SimpleJson.parseObject(body)?.str("pin")?.trim().orEmpty() }.getOrDefault("")
                     val st = _state.value
                     if (!st.pinEnabled || submittedPin == st.pinCode) {
-                        val cookie = "folio_sid=$sessionToken; Path=/; HttpOnly; SameSite=Lax"
+                        kickedIps.remove(clientIp)
+                        val sid = mintSession(clientIp, userAgent, viaWebDav = false)
+                        val cookie = "folio_sid=$sid; Path=/; HttpOnly; SameSite=Lax"
                         sendJson(
                             output,
                             200,
@@ -354,7 +549,7 @@ class LanWebServer(
                             mapOf("ok" to true),
                             extraHeaders = mapOf("Set-Cookie" to cookie)
                         )
-                        addLog(LanTransferDirection.ACTION, "新设备已连接", "已通过 PIN 验证", clientIp)
+                        addLog(LanTransferDirection.ACTION, "新设备已连接", parseUserAgentLabel(userAgent, false), clientIp)
                     } else {
                         sendJson(output, 401, "Unauthorized", mapOf("error" to "PIN 码错误，请检查手机屏幕"))
                     }
@@ -362,14 +557,17 @@ class LanWebServer(
                 }
             }
 
-            // Auth guard for all remaining /api/* endpoints
-            if (!isAuthorized(headers, query)) {
-                sendJson(output, 401, "Unauthorized", mapOf("error" to "需要 PIN 授权"))
+            // --- Auth Guard for all /api/* endpoints ---
+            if (!isAuthorized(headers, query, clientIp, userAgent)) {
+                sendJson(output, 401, "Unauthorized", mapOf("error" to "需要 PIN 授权或会话已被手机端断开"))
                 return
             }
 
             when {
                 method == "GET" && path == "/api/list" -> handleList(output, query)
+                method == "GET" && path == "/api/shortcuts" -> handleShortcuts(output)
+                method == "GET" && path == "/api/search" -> handleSearch(output, query)
+                method == "GET" && path == "/api/media-info" -> handleMediaInfo(output, query)
                 (method == "GET" || method == "HEAD") && path == "/api/thumb" -> {
                     handleThumbnail(output, query, headOnly = method == "HEAD")
                 }
@@ -381,12 +579,16 @@ class LanWebServer(
                     socket.soTimeout = 120_000
                     handleDownloadZip(input, output, headers, clientIp)
                 }
+                method == "POST" && path == "/api/check-conflicts" -> handleCheckConflicts(input, output, headers)
                 method == "POST" && path == "/api/upload" -> {
                     socket.soTimeout = 180_000
                     handleUpload(input, output, query, headers, clientIp)
                 }
                 method == "POST" && path == "/api/mkdir" -> handleMkdir(input, output, headers, clientIp)
                 method == "POST" && path == "/api/rename" -> handleRename(input, output, headers, clientIp)
+                method == "POST" && path == "/api/move" -> handleMoveOrCopyApi(input, output, headers, clientIp, isMove = true)
+                method == "POST" && path == "/api/copy" -> handleMoveOrCopyApi(input, output, headers, clientIp, isMove = false)
+                method == "POST" && path == "/api/save-text" -> handleSaveText(input, output, headers, clientIp)
                 method == "POST" && path == "/api/trash" -> handleTrash(input, output, headers, clientIp)
                 method == "GET" && path == "/api/clipboard" -> {
                     sendJson(output, 200, "OK", mapOf("text" to _state.value.clipboardText))
@@ -412,18 +614,141 @@ class LanWebServer(
         }
     }
 
-    private fun isAuthorized(headers: Map<String, String>, query: Map<String, String>): Boolean {
-        val st = _state.value
-        if (!st.pinEnabled) return true
-        val pinHeader = headers["x-folio-pin"]
-        if (pinHeader != null && pinHeader == st.pinCode) return true
-        val tokenQuery = query["token"]
-        if (tokenQuery != null && tokenQuery == sessionToken) return true
-        val cookieHeader = headers["cookie"] ?: return false
-        return cookieHeader.split(';').any { part ->
-            val trimmed = part.trim()
-            trimmed.startsWith("folio_sid=") && trimmed.removePrefix("folio_sid=") == sessionToken
+    private fun isIpBlocked(ip: String): Boolean {
+        val until = kickedIps[ip] ?: return false
+        if (System.currentTimeMillis() > until) {
+            kickedIps.remove(ip)
+            return false
         }
+        return true
+    }
+
+    private fun isAuthorized(
+        headers: Map<String, String>,
+        query: Map<String, String>,
+        clientIp: String,
+        userAgent: String
+    ): Boolean {
+        val st = _state.value
+        val cookieSid = extractCookieSid(headers["cookie"])
+        if (cookieSid != null) {
+            val session = activeSessions[cookieSid]
+            if (session != null) {
+                touchClient(session.id, clientIp, userAgent, viaWebDav = false)
+                return true
+            }
+        }
+        val pinHeader = headers["x-folio-pin"]
+        if (pinHeader != null && (!st.pinEnabled || pinHeader == st.pinCode)) {
+            kickedIps.remove(clientIp)
+            touchClient("pin-$clientIp", clientIp, userAgent, viaWebDav = false)
+            return true
+        }
+        if (!st.pinEnabled) {
+            if (isIpBlocked(clientIp)) return false
+            touchClient("open-$clientIp", clientIp, userAgent, viaWebDav = false)
+            return true
+        }
+        val tokenQuery = query["token"]
+        if (tokenQuery != null && activeSessions.containsKey(tokenQuery)) {
+            touchClient(tokenQuery, clientIp, userAgent, viaWebDav = false)
+            return true
+        }
+        return false
+    }
+
+    private fun isWebDavAuthorized(
+        headers: Map<String, String>,
+        clientIp: String,
+        userAgent: String
+    ): Boolean {
+        if (isIpBlocked(clientIp)) return false
+        val st = _state.value
+        if (!st.pinEnabled) {
+            touchClient("dav-$clientIp", clientIp, userAgent, viaWebDav = true)
+            return true
+        }
+        val auth = headers["authorization"] ?: return false
+        if (!auth.startsWith("Basic ", ignoreCase = true)) return false
+        val decoded = runCatching {
+            String(Base64.getDecoder().decode(auth.substring(6).trim()), StandardCharsets.UTF_8)
+        }.getOrNull() ?: return false
+        val colon = decoded.indexOf(':')
+        if (colon < 0) return false
+        val pass = decoded.substring(colon + 1)
+        if (pass == st.pinCode) {
+            touchClient("dav-$clientIp", clientIp, userAgent, viaWebDav = true)
+            return true
+        }
+        return false
+    }
+
+    private fun sendWebDavUnauthorized(output: OutputStream) {
+        val hdr = buildString {
+            append("HTTP/1.1 401 Unauthorized\r\n")
+            append("WWW-Authenticate: Basic realm=\"Folio LAN WebDAV\"\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(hdr.toByteArray(StandardCharsets.ISO_8859_1))
+        output.flush()
+    }
+
+    private fun extractCookieSid(cookieHeader: String?): String? {
+        if (cookieHeader.isNullOrBlank()) return null
+        for (part in cookieHeader.split(';')) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("folio_sid=")) {
+                return trimmed.removePrefix("folio_sid=").trim()
+            }
+        }
+        return null
+    }
+
+    private fun mintSession(ip: String, userAgent: String, viaWebDav: Boolean): String {
+        val sid = randomToken(24)
+        val now = System.currentTimeMillis()
+        val client = LanConnectedClient(
+            id = sid,
+            ip = ip,
+            deviceLabel = parseUserAgentLabel(userAgent, viaWebDav),
+            viaWebDav = viaWebDav,
+            connectedAtMs = now,
+            lastSeenAtMs = now
+        )
+        activeSessions[sid] = client
+        activeClients[sid] = client
+        emitConnectedClients()
+        return sid
+    }
+
+    private var lastClientEmitMs = 0L
+
+    private fun touchClient(id: String, ip: String, userAgent: String, viaWebDav: Boolean) {
+        val now = System.currentTimeMillis()
+        val existing = activeClients[id]
+        val updated = if (existing != null) {
+            existing.copy(lastSeenAtMs = now)
+        } else {
+            LanConnectedClient(
+                id = id,
+                ip = ip,
+                deviceLabel = parseUserAgentLabel(userAgent, viaWebDav),
+                viaWebDav = viaWebDav,
+                connectedAtMs = now,
+                lastSeenAtMs = now
+            )
+        }
+        activeClients[id] = updated
+        if (existing == null || now - lastClientEmitMs >= 3_000L) {
+            lastClientEmitMs = now
+            emitConnectedClients()
+        }
+    }
+
+    private fun emitConnectedClients() {
+        val list = activeClients.values.sortedByDescending { it.lastSeenAtMs }
+        _state.update { it.copy(connectedClients = list) }
     }
 
     private fun handleList(output: OutputStream, query: Map<String, String>) {
@@ -452,19 +777,7 @@ class LanWebServer(
         )
 
         val currentRel = relativeFromRoot(targetDir)
-        val items = sorted.map { f ->
-            val isDir = f.isDirectory
-            val itemRel = if (currentRel.isEmpty()) f.name else "$currentRel/${f.name}"
-            mapOf(
-                "name" to f.name,
-                "path" to itemRel,
-                "isDir" to isDir,
-                "size" to if (isDir) -1L else f.length().coerceAtLeast(0L),
-                "mtime" to f.lastModified(),
-                "ext" to PathRouter.extensionOf(f.name, isDir),
-                "mime" to if (isDir) "inode/directory" else LanNetworkUtils.mimeTypeFor(f.name)
-            )
-        }
+        val items = sorted.map { f -> fileToJsonMap(f, currentRel) }
 
         sendJson(
             output,
@@ -477,6 +790,114 @@ class LanWebServer(
                 "items" to items
             )
         )
+    }
+
+    private fun handleShortcuts(output: OutputStream) {
+        val candidates = listOf(
+            Triple("", _state.value.sharedRootLabel, "home"),
+            Triple("DCIM", "相册 (DCIM)", "photo"),
+            Triple("DCIM/Camera", "相机照片", "camera"),
+            Triple("Pictures", "图片", "photo"),
+            Triple("Pictures/Screenshots", "屏幕截图", "photo"),
+            Triple("Download", "下载", "download"),
+            Triple("Download/WeiXin", "微信文件", "chat"),
+            Triple("Documents", "文档", "doc"),
+            Triple("Movies", "视频", "video"),
+            Triple("Music", "音乐", "music")
+        )
+        val result = ArrayList<Map<String, Any?>>()
+        for ((rel, label, icon) in candidates) {
+            val f = if (rel.isEmpty()) rootDir else LanNetworkUtils.resolveSafeChild(rootDir, rel)
+            if (f != null && f.exists() && f.isDirectory) {
+                result.add(mapOf("path" to rel, "label" to label, "icon" to icon))
+            }
+        }
+        sendJson(output, 200, "OK", mapOf("shortcuts" to result))
+    }
+
+    private fun handleSearch(output: OutputStream, query: Map<String, String>) {
+        val keyword = query["q"]?.trim().orEmpty()
+        if (keyword.isEmpty()) {
+            sendJson(output, 200, "OK", mapOf("items" to emptyList<Any>(), "truncated" to false))
+            return
+        }
+        val baseRel = query["dir"].orEmpty()
+        val baseDir = LanNetworkUtils.resolveSafeChild(rootDir, baseRel)
+        if (baseDir == null || !baseDir.exists() || !baseDir.isDirectory) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "搜索目录无效"))
+            return
+        }
+        val limit = query["limit"]?.toIntOrNull()?.coerceIn(1, 300) ?: 150
+        val needle = keyword.lowercase()
+        val showHidden = query["hidden"] == "1"
+
+        val results = ArrayList<Map<String, Any?>>(minOf(limit, 64))
+        val queue = ArrayDeque<File>()
+        queue.addLast(baseDir)
+        var scanned = 0
+        var truncated = false
+        val maxScan = 25_000
+
+        while (queue.isNotEmpty() && running.get()) {
+            val dir = queue.removeFirst()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                scanned++
+                if (scanned > maxScan) {
+                    truncated = true
+                    break
+                }
+                val name = child.name
+                if (name == TrashManager.TRASH_DIR_NAME || name == ".nomedia") continue
+                if (!showHidden && name.startsWith(".")) continue
+                val parentRel = relativeFromRoot(dir)
+                if (name.lowercase().contains(needle)) {
+                    results.add(fileToJsonMap(child, parentRel))
+                    if (results.size >= limit) {
+                        truncated = true
+                        break
+                    }
+                }
+                if (child.isDirectory) {
+                    queue.addLast(child)
+                }
+            }
+            if (truncated) break
+        }
+
+        sendJson(
+            output,
+            200,
+            "OK",
+            mapOf(
+                "query" to keyword,
+                "items" to results,
+                "truncated" to truncated
+            )
+        )
+    }
+
+    private fun handleMediaInfo(output: OutputStream, query: Map<String, String>) {
+        val relPath = query["path"].orEmpty()
+        val file = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (file == null) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "禁止访问越界路径"))
+            return
+        }
+        if (!file.exists() || !file.isFile) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "文件不存在"))
+            return
+        }
+        val extra = runCatching { mediaInfoProvider?.invoke(file) }.getOrNull().orEmpty()
+        val merged = LinkedHashMap<String, Any?>().apply {
+            put("name", file.name)
+            put("path", relativeFromRoot(file))
+            put("size", file.length().coerceAtLeast(0L))
+            put("mtime", file.lastModified())
+            put("mime", LanNetworkUtils.mimeTypeFor(file.name))
+            putAll(extra)
+        }
+        sendJson(output, 200, "OK", merged)
     }
 
     private fun handleThumbnail(
@@ -516,6 +937,27 @@ class LanWebServer(
             output.write(bytes)
         }
         output.flush()
+    }
+
+    private fun handleCheckConflicts(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>
+    ) {
+        val body = readSmallBody(input, headers, maxBytes = 256 * 1024)
+        val json = runCatching { SimpleJson.parseObject(body) }.getOrNull()
+        val dirRel = json?.str("dir").orEmpty()
+        val relPaths = json?.strList("relPaths").orEmpty()
+        val existing = ArrayList<String>()
+        for (rawRel in relPaths) {
+            val clean = LanNetworkUtils.sanitizeRelativePath(rawRel) ?: continue
+            val combined = if (dirRel.isBlank()) clean else "${dirRel.trim('/')}/$clean"
+            val target = LanNetworkUtils.resolveSafeChild(rootDir, combined)
+            if (target != null && target.exists()) {
+                existing.add(rawRel)
+            }
+        }
+        sendJson(output, 200, "OK", mapOf("existing" to existing))
     }
 
     private fun handleDownload(
@@ -613,17 +1055,13 @@ class LanWebServer(
             }
             output.flush()
             if (!inline && (!partial || start == 0L)) {
-                addLog(LanTransferDirection.DOWNLOAD, "下载 ${file.name}", "${formatSizeSimple(streamed)}", clientIp)
+                addLog(LanTransferDirection.DOWNLOAD, "下载 ${file.name}", formatSizeSimple(streamed), clientIp)
             }
         } finally {
             endTransfer()
         }
     }
 
-    /**
-     * Streams a live ZIP archive of selected files & folders straight to the HTTP response
-     * using chunked encoding -> ZERO temporary ZIP file on the phone!
-     */
     private fun handleDownloadZip(
         input: InputStream,
         output: OutputStream,
@@ -707,8 +1145,7 @@ class LanWebServer(
 
     /**
      * Streaming raw-body upload endpoint:
-     * `POST /api/upload?dir=<subDir>&relPath=<fileOrNestedRelativePath>`
-     * Uses constant 256 KB RAM regardless of file size (multi-GB videos supported cleanly).
+     * `POST /api/upload?dir=<subDir>&relPath=<fileOrNestedPath>&conflict=rename|overwrite|skip`
      */
     private fun handleUpload(
         input: InputStream,
@@ -743,10 +1180,48 @@ class LanWebServer(
             return
         }
 
+        val conflict = when {
+            query["conflict"] != null -> query["conflict"]!!.lowercase()
+            query["overwrite"] == "1" -> "overwrite"
+            else -> "rename"
+        }
+
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+        if (contentLength < 0L && !isChunked) {
+            sendJson(output, 411, "Length Required", mapOf("error" to "缺少 Content-Length"))
+            return
+        }
+
+        if (conflict == "skip" && resolvedTarget.exists()) {
+            // Drain incoming body gracefully if small so client gets clean JSON response
+            if (!isChunked && contentLength in 1..(1024 * 1024)) {
+                val skipBuf = ByteArray(16 * 1024)
+                var rem = contentLength
+                while (rem > 0) {
+                    val n = input.read(skipBuf, 0, minOf(skipBuf.size.toLong(), rem).toInt())
+                    if (n <= 0) break
+                    rem -= n
+                }
+            }
+            sendJson(
+                output,
+                200,
+                "OK",
+                mapOf(
+                    "ok" to true,
+                    "skipped" to true,
+                    "name" to resolvedTarget.name,
+                    "path" to relativeFromRoot(resolvedTarget)
+                )
+            )
+            return
+        }
+
         val targetParent = resolvedTarget.parentFile ?: destBaseDir
         targetParent.mkdirs()
 
-        val overwrite = query["overwrite"] == "1"
+        val overwrite = conflict == "overwrite"
         val finalName = if (!overwrite && resolvedTarget.exists()) {
             val existing = targetParent.list()?.toSet().orEmpty()
             PathRouter.generateNonConflictingName(existing, resolvedTarget.name, isDirectory = false)
@@ -755,13 +1230,6 @@ class LanWebServer(
         }
         val finalFile = File(targetParent, finalName)
         val tempFile = File(targetParent, ".folio_up_${UUID.randomUUID().toString().take(8)}_$finalName.part")
-
-        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
-        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-        if (contentLength < 0L && !isChunked) {
-            sendJson(output, 411, "Length Required", mapOf("error" to "缺少 Content-Length"))
-            return
-        }
 
         beginTransfer()
         var written = 0L
@@ -804,6 +1272,7 @@ class LanWebServer(
                 "OK",
                 mapOf(
                     "ok" to true,
+                    "skipped" to false,
                     "name" to finalFile.name,
                     "path" to relativeFromRoot(finalFile),
                     "size" to written
@@ -895,6 +1364,129 @@ class LanWebServer(
         }
     }
 
+    private fun handleMoveOrCopyApi(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String,
+        isMove: Boolean
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 128 * 1024)
+        val json = runCatching { SimpleJson.parseObject(body) }.getOrNull()
+        val relPaths = json?.strList("paths").orEmpty()
+        val destDirRel = json?.str("destDir").orEmpty()
+        if (relPaths.isEmpty()) {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "未选择要操作的项目"))
+            return
+        }
+        val destDir = LanNetworkUtils.resolveSafeChild(rootDir, destDirRel)
+        if (destDir == null || !destDir.exists() || !destDir.isDirectory) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "目标文件夹无效或越界"))
+            return
+        }
+
+        val destCanonical = destDir.canonicalPath
+        var succeeded = 0
+        var failed = 0
+        val changedParents = HashSet<String>()
+        changedParents.add(destDir.absolutePath)
+
+        for (rel in relPaths) {
+            val src = LanNetworkUtils.resolveSafeChild(rootDir, rel)
+            if (src == null || src == rootDir || !src.exists()) {
+                failed++
+                continue
+            }
+            val srcCanonical = src.canonicalPath
+            if (src.isDirectory && (destCanonical == srcCanonical || destCanonical.startsWith(srcCanonical + File.separator))) {
+                failed++
+                continue
+            }
+            if (isMove && src.parentFile?.canonicalPath == destCanonical) {
+                // Already in destination directory
+                continue
+            }
+            val existingNames = destDir.list()?.toSet().orEmpty()
+            val finalName = if (src.name in existingNames) {
+                PathRouter.generateNonConflictingName(existingNames, src.name, src.isDirectory)
+            } else {
+                src.name
+            }
+            val dst = File(destDir, finalName)
+            val ok = if (isMove) {
+                src.renameTo(dst) || (copyRecursiveLocal(src, dst) && (if (src.isDirectory) src.deleteRecursively() else src.delete()))
+            } else {
+                copyRecursiveLocal(src, dst)
+            }
+            if (ok) {
+                succeeded++
+                src.parent?.let { changedParents.add(it) }
+            } else {
+                failed++
+            }
+        }
+
+        changedParents.forEach { onFilesChanged(it) }
+        val verb = if (isMove) "移动" else "复制"
+        if (succeeded > 0) {
+            addLog(LanTransferDirection.ACTION, "网页端$verb $succeeded 项", "→ /${destDirRel.ifBlank { "" }}", clientIp)
+        }
+        sendJson(
+            output,
+            200,
+            "OK",
+            mapOf("ok" to (failed == 0 || succeeded > 0), "succeeded" to succeeded, "failed" to failed)
+        )
+    }
+
+    private fun handleSaveText(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        clientIp: String
+    ) {
+        if (_state.value.readOnly) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "当前为只读模式，无法保存文本"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 4 * 1024 * 1024)
+        val json = runCatching { SimpleJson.parseObject(body) }.getOrNull()
+        val relPath = json?.str("path").orEmpty()
+        val content = json?.str("content") ?: run {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "缺少文本内容"))
+            return
+        }
+        val target = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (target == null || target == rootDir || target.isDirectory) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "目标文件路径无效"))
+            return
+        }
+        val parent = target.parentFile ?: run {
+            sendJson(output, 400, "Bad Request", mapOf("error" to "父目录无效"))
+            return
+        }
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        val tmp = File(parent, ".folio_txt_${UUID.randomUUID().toString().take(8)}.tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+            onFilesChanged(parent.absolutePath)
+            addLog(LanTransferDirection.UPLOAD, "在线编辑保存 ${target.name}", formatSizeSimple(bytes.size.toLong()), clientIp)
+            sendJson(output, 200, "OK", mapOf("ok" to true, "size" to bytes.size, "mtime" to target.lastModified()))
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            sendJson(output, 500, "Internal Server Error", mapOf("error" to (e.message ?: "保存失败")))
+        }
+    }
+
     private fun handleTrash(
         input: InputStream,
         output: OutputStream,
@@ -938,6 +1530,39 @@ class LanWebServer(
         } else {
             sendJson(output, 400, "Bad Request", mapOf("error" to (res.errorMessage ?: "移入回收站失败")))
         }
+    }
+
+    private fun fileToJsonMap(f: File, parentRel: String): Map<String, Any?> {
+        val isDir = f.isDirectory
+        val itemRel = if (parentRel.isEmpty()) f.name else "$parentRel/${f.name}"
+        return mapOf(
+            "name" to f.name,
+            "path" to itemRel,
+            "parent" to parentRel,
+            "isDir" to isDir,
+            "size" to if (isDir) -1L else f.length().coerceAtLeast(0L),
+            "mtime" to f.lastModified(),
+            "ext" to PathRouter.extensionOf(f.name, isDir),
+            "mime" to if (isDir) "inode/directory" else LanNetworkUtils.mimeTypeFor(f.name)
+        )
+    }
+
+    private fun copyRecursiveLocal(src: File, dst: File): Boolean {
+        return runCatching {
+            if (src.isDirectory) {
+                dst.mkdirs()
+                for (child in src.listFiles().orEmpty()) {
+                    if (!copyRecursiveLocal(child, File(dst, child.name))) return false
+                }
+            } else {
+                FileInputStream(src).use { fis ->
+                    FileOutputStream(dst).use { fos ->
+                        fis.copyTo(fos, 128 * 1024)
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun relativeFromRoot(file: File): String {
@@ -1054,11 +1679,13 @@ class LanWebServer(
     }
 
     private fun beginTransfer() {
+        lastActivityMs.set(System.currentTimeMillis())
         val count = activeTransfers.incrementAndGet()
         _state.update { it.copy(activeTransfers = count) }
     }
 
     private fun endTransfer() {
+        lastActivityMs.set(System.currentTimeMillis())
         val count = activeTransfers.decrementAndGet().coerceAtLeast(0)
         _state.update {
             it.copy(
@@ -1072,6 +1699,7 @@ class LanWebServer(
     private var lastMetricsEmitMs = 0L
 
     private fun addSentBytes(delta: Long) {
+        lastActivityMs.set(System.currentTimeMillis())
         val total = bytesSent.addAndGet(delta)
         val now = System.currentTimeMillis()
         if (now - lastMetricsEmitMs >= 250L) {
@@ -1081,6 +1709,7 @@ class LanWebServer(
     }
 
     private fun addReceivedBytes(delta: Long) {
+        lastActivityMs.set(System.currentTimeMillis())
         val total = bytesReceived.addAndGet(delta)
         val now = System.currentTimeMillis()
         if (now - lastMetricsEmitMs >= 250L) {
@@ -1113,6 +1742,44 @@ class LanWebServer(
     private fun generatePin(): String {
         val rnd = SecureRandom()
         return (1000 + rnd.nextInt(9000)).toString()
+    }
+
+    private fun randomToken(len: Int): String {
+        val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val rnd = SecureRandom()
+        return buildString(len) {
+            repeat(len) { append(chars[rnd.nextInt(chars.length)]) }
+        }
+    }
+
+    companion object {
+        fun parseUserAgentLabel(ua: String, viaWebDav: Boolean): String {
+            val u = ua.lowercase()
+            if (viaWebDav) {
+                return when {
+                    u.contains("webdavfs") || u.contains("darwin") -> "macOS 访达 (WebDAV)"
+                    u.contains("microsoft-webdav") -> "Windows 资源管理器 (WebDAV)"
+                    else -> "WebDAV 客户端"
+                }
+            }
+            val os = when {
+                u.contains("macintosh") || u.contains("mac os x") -> "macOS"
+                u.contains("windows") -> "Windows"
+                u.contains("iphone") -> "iPhone"
+                u.contains("ipad") -> "iPad"
+                u.contains("android") -> "Android"
+                u.contains("linux") -> "Linux"
+                else -> "局域网设备"
+            }
+            val browser = when {
+                u.contains("edg/") -> "Edge"
+                u.contains("chrome/") || u.contains("crios") -> "Chrome"
+                u.contains("firefox/") -> "Firefox"
+                u.contains("safari/") -> "Safari"
+                else -> ""
+            }
+            return if (browser.isNotEmpty()) "$os · $browser" else os
+        }
     }
 }
 
