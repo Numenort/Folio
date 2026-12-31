@@ -41,7 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +67,7 @@ import com.folio.files.model.FavoriteItem
 import com.folio.files.model.ShizukuStatus
 import com.folio.files.model.StorageVolumeInfo
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.util.FileFormatters
 import com.folio.files.vault.VaultUiState
 
@@ -107,7 +110,6 @@ fun SidebarDrawer(
     onOpenChangelog: () -> Unit = {}
 ) {
     val palette = FolioThemeTokens.palette
-    val primaryRoot = volumes.firstOrNull { it.isPrimary }?.rootPath ?: "/storage/emulated/0"
 
     ModalDrawerSheet(
         modifier = Modifier
@@ -117,14 +119,193 @@ fun SidebarDrawer(
         drawerContentColor = palette.textPrimary,
         drawerShape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)
     ) {
-        Column(
+        SidebarPanelBody(
+            currentPath = currentPath,
+            volumes = volumes,
+            builtInShortcuts = builtInShortcuts,
+            customFavorites = customFavorites,
+            shizukuStatus = shizukuStatus,
+            themeMode = themeMode,
+            themeStyle = themeStyle,
+            mediaOpenBehavior = mediaOpenBehavior,
+            isUsageChartMode = isUsageChartMode,
+            isRecentsMode = isRecentsMode,
+            isTrashMode = isTrashMode,
+            isVaultMode = isVaultMode,
+            vaultState = vaultState,
+            isSplitPaneMode = isSplitPaneMode,
+            activeTagView = activeTagView,
+            tagCounts = tagCounts,
+            trashSummary = trashSummary,
+            isLanServerRunning = isLanServerRunning,
+            currentRefreshRateHz = currentRefreshRateHz,
+            maxRefreshRateHz = maxRefreshRateHz,
+            onNavigate = onNavigate,
+            onOpenRecents = onOpenRecents,
+            onOpenTrash = onOpenTrash,
+            onOpenVault = onOpenVault,
+            onOpenLanTransfer = onOpenLanTransfer,
+            onToggleSplitPane = onToggleSplitPane,
+            onOpenTag = onOpenTag,
+            onOpenStorageAnalyzer = onOpenStorageAnalyzer,
+            onRemoveCustomFavorite = onRemoveCustomFavorite,
+            onThemeModeSelected = onThemeModeSelected,
+            onThemeStyleSelected = onThemeStyleSelected,
+            onMediaOpenBehaviorSelected = onMediaOpenBehaviorSelected,
+            latestUpdateTag = latestUpdateTag,
+            onOpenAppUpdates = onOpenAppUpdates,
+            onOpenChangelog = onOpenChangelog
+        )
+    }
+}
+
+/**
+ * Permanent docked left sidebar for Android tablets (>= 840dp), matching iPadOS Files / macOS Finder.
+ */
+@Composable
+fun PermanentTabletSidebar(
+    currentPath: String,
+    volumes: List<StorageVolumeInfo>,
+    builtInShortcuts: List<FavoriteItem>,
+    customFavorites: List<FavoriteItem>,
+    shizukuStatus: ShizukuStatus,
+    themeMode: AppThemeMode,
+    themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
+    mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
+    isUsageChartMode: Boolean,
+    isRecentsMode: Boolean = false,
+    isTrashMode: Boolean = false,
+    isVaultMode: Boolean = false,
+    vaultState: VaultUiState = VaultUiState(),
+    isSplitPaneMode: Boolean = false,
+    activeTagView: FinderTagColor? = null,
+    tagCounts: Map<FinderTagColor, Int> = emptyMap(),
+    trashSummary: TrashSummary = TrashSummary(),
+    isLanServerRunning: Boolean = false,
+    currentRefreshRateHz: Int = 60,
+    maxRefreshRateHz: Int = 60,
+    onNavigate: (String) -> Unit,
+    onOpenRecents: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenVault: () -> Unit = {},
+    onOpenLanTransfer: () -> Unit,
+    onToggleSplitPane: () -> Unit = {},
+    onOpenTag: (FinderTagColor) -> Unit = {},
+    onOpenStorageAnalyzer: (String) -> Unit,
+    onRemoveCustomFavorite: (String) -> Unit,
+    onThemeModeSelected: (AppThemeMode) -> Unit,
+    onThemeStyleSelected: (AppThemeStyle) -> Unit = {},
+    onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
+    latestUpdateTag: String? = null,
+    onOpenAppUpdates: () -> Unit = {},
+    onOpenChangelog: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val palette = FolioThemeTokens.palette
+    Row(
+        modifier = modifier
+            .width(276.dp)
+            .fillMaxHeight()
+    ) {
+        Surface(
             modifier = Modifier
-                .fillMaxHeight()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .weight(1f)
+                .fillMaxHeight(),
+            color = palette.surfaceElevated,
+            contentColor = palette.textPrimary
         ) {
+            SidebarPanelBody(
+                currentPath = currentPath,
+                volumes = volumes,
+                builtInShortcuts = builtInShortcuts,
+                customFavorites = customFavorites,
+                shizukuStatus = shizukuStatus,
+                themeMode = themeMode,
+                themeStyle = themeStyle,
+                mediaOpenBehavior = mediaOpenBehavior,
+                isUsageChartMode = isUsageChartMode,
+                isRecentsMode = isRecentsMode,
+                isTrashMode = isTrashMode,
+                isVaultMode = isVaultMode,
+                vaultState = vaultState,
+                isSplitPaneMode = isSplitPaneMode,
+                activeTagView = activeTagView,
+                tagCounts = tagCounts,
+                trashSummary = trashSummary,
+                isLanServerRunning = isLanServerRunning,
+                currentRefreshRateHz = currentRefreshRateHz,
+                maxRefreshRateHz = maxRefreshRateHz,
+                onNavigate = onNavigate,
+                onOpenRecents = onOpenRecents,
+                onOpenTrash = onOpenTrash,
+                onOpenVault = onOpenVault,
+                onOpenLanTransfer = onOpenLanTransfer,
+                onToggleSplitPane = onToggleSplitPane,
+                onOpenTag = onOpenTag,
+                onOpenStorageAnalyzer = onOpenStorageAnalyzer,
+                onRemoveCustomFavorite = onRemoveCustomFavorite,
+                onThemeModeSelected = onThemeModeSelected,
+                onThemeStyleSelected = onThemeStyleSelected,
+                onMediaOpenBehaviorSelected = onMediaOpenBehaviorSelected,
+                latestUpdateTag = latestUpdateTag,
+                onOpenAppUpdates = onOpenAppUpdates,
+                onOpenChangelog = onOpenChangelog
+            )
+        }
+        VerticalDivider(thickness = 0.5.dp, color = palette.hairline)
+    }
+}
+
+@Composable
+private fun SidebarPanelBody(
+    currentPath: String,
+    volumes: List<StorageVolumeInfo>,
+    builtInShortcuts: List<FavoriteItem>,
+    customFavorites: List<FavoriteItem>,
+    shizukuStatus: ShizukuStatus,
+    themeMode: AppThemeMode,
+    themeStyle: AppThemeStyle,
+    mediaOpenBehavior: MediaOpenBehavior,
+    isUsageChartMode: Boolean,
+    isRecentsMode: Boolean,
+    isTrashMode: Boolean,
+    isVaultMode: Boolean,
+    vaultState: VaultUiState,
+    isSplitPaneMode: Boolean,
+    activeTagView: FinderTagColor?,
+    tagCounts: Map<FinderTagColor, Int>,
+    trashSummary: TrashSummary,
+    isLanServerRunning: Boolean,
+    currentRefreshRateHz: Int,
+    maxRefreshRateHz: Int,
+    onNavigate: (String) -> Unit,
+    onOpenRecents: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenVault: () -> Unit,
+    onOpenLanTransfer: () -> Unit,
+    onToggleSplitPane: () -> Unit,
+    onOpenTag: (FinderTagColor) -> Unit,
+    onOpenStorageAnalyzer: (String) -> Unit,
+    onRemoveCustomFavorite: (String) -> Unit,
+    onThemeModeSelected: (AppThemeMode) -> Unit,
+    onThemeStyleSelected: (AppThemeStyle) -> Unit,
+    onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit,
+    latestUpdateTag: String?,
+    onOpenAppUpdates: () -> Unit,
+    onOpenChangelog: () -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
+    val primaryRoot = volumes.firstOrNull { it.isPrimary }?.rootPath ?: "/storage/emulated/0"
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
             // Brand header with playful seasonal hat overlay & corner illustration
             Row(
                 modifier = Modifier
@@ -202,7 +383,7 @@ fun SidebarDrawer(
             DrawerNavItem(
                 icon = Icons.Rounded.ViewAgenda,
                 iconTint = Color(0xFF6366F1),
-                label = "上下双栏分屏",
+                label = if (adaptive.useSideBySideSplitPane) "左右双栏分屏" else "上下双栏分屏",
                 badge = if (isSplitPaneMode) "已开启" else "跨栏快传",
                 badgeColor = Color(0xFF6366F1),
                 selected = isSplitPaneMode,
@@ -472,7 +653,6 @@ fun SidebarDrawer(
                 )
             }
             Spacer(Modifier.height(8.dp))
-        }
     }
 }
 

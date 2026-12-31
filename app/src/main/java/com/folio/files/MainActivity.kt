@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -15,8 +16,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -28,6 +37,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +77,7 @@ import com.folio.files.ui.components.LanTransferOverlay
 import com.folio.files.ui.components.LargeFilesView
 import com.folio.files.ui.components.MediaOpenChoiceDialog
 import com.folio.files.ui.components.PathJumpDialog
+import com.folio.files.ui.components.PermanentTabletSidebar
 import com.folio.files.ui.components.PhotoExifBottomSheet
 import com.folio.files.ui.components.QuickLookOverlay
 import com.folio.files.ui.components.RecentsFilesView
@@ -87,7 +98,9 @@ import com.folio.files.ui.components.VaultScreen
 import com.folio.files.ui.components.VideoTrimSheet
 import com.folio.files.ui.components.ZipBrowserOverlay
 import com.folio.files.vault.VaultEntry
+import com.folio.files.ui.theme.FolioAdaptiveMetrics
 import com.folio.files.ui.theme.FolioTheme
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.ui.viewmodel.FileBrowserViewModel
 import com.folio.files.ui.viewmodel.PreviewModalState
 import com.folio.files.util.HighRefreshRateHelper
@@ -142,15 +155,84 @@ class MainActivity : ComponentActivity() {
                 }
             }
             FolioTheme(themeMode = state.themeMode, themeStyle = state.themeStyle) {
-                FolioBrowserScreen(
-                    viewModel = viewModel,
-                    currentRefreshRateHz = currentRefreshRateHz,
-                    maxRefreshRateHz = maxRefreshRateHz,
-                    onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
-                    onLaunchSafTreePicker = ::launchSafTreePicker,
-                    onLaunchScreenCapture = ::launchScreenCapturePrompt
-                )
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val adaptive = remember(maxWidth, maxHeight) {
+                        FolioAdaptiveMetrics.compute(
+                            widthDp = maxWidth.value.toInt(),
+                            heightDp = maxHeight.value.toInt()
+                        )
+                    }
+                    CompositionLocalProvider(LocalFolioAdaptiveMetrics provides adaptive) {
+                        FolioBrowserScreen(
+                            viewModel = viewModel,
+                            currentRefreshRateHz = currentRefreshRateHz,
+                            maxRefreshRateHz = maxRefreshRateHz,
+                            onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
+                            onLaunchSafTreePicker = ::launchSafTreePicker,
+                            onLaunchScreenCapture = ::launchScreenCapturePrompt
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent?): Boolean {
+        val st = viewModel.uiState.value
+        val modalBlocking = st.previewState !is PreviewModalState.None ||
+            st.appUpdateState.isVisible ||
+            st.showLanTransferOverlay ||
+            st.textDiffState != null
+        if (modalBlocking) return super.onKeyShortcut(keyCode, event)
+
+        return when (keyCode) {
+            KeyEvent.KEYCODE_F -> {
+                viewModel.setSearchActive(!st.isSearchActive)
+                true
+            }
+            KeyEvent.KEYCODE_T -> {
+                viewModel.openNewTab()
+                true
+            }
+            KeyEvent.KEYCODE_W -> {
+                if (st.tabs.size > 1) {
+                    viewModel.closeTab(st.activeTabId)
+                    true
+                } else {
+                    super.onKeyShortcut(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_D -> {
+                viewModel.toggleSplitPaneMode()
+                true
+            }
+            KeyEvent.KEYCODE_R -> {
+                viewModel.refreshCurrentDirectory(forceReload = true)
+                true
+            }
+            KeyEvent.KEYCODE_A -> {
+                viewModel.selectAll()
+                true
+            }
+            KeyEvent.KEYCODE_C -> {
+                if (st.isSelectionMode) {
+                    viewModel.copySelected()
+                    true
+                } else false
+            }
+            KeyEvent.KEYCODE_X -> {
+                if (st.isSelectionMode) {
+                    viewModel.cutSelected()
+                    true
+                } else false
+            }
+            KeyEvent.KEYCODE_V -> {
+                if (st.clipboard != null) {
+                    viewModel.pasteIntoCurrentDir()
+                    true
+                } else false
+            }
+            else -> super.onKeyShortcut(keyCode, event)
         }
     }
 
@@ -261,7 +343,9 @@ private fun FolioBrowserScreen(
     onLaunchScreenCapture: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var permanentSidebarExpanded by remember { mutableStateOf(true) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -355,125 +439,63 @@ private fun FolioBrowserScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = !state.appUpdateState.isVisible &&
-            state.previewState is PreviewModalState.None &&
-            !state.isTabSwitcherVisible &&
-            state.zipBrowserState == null &&
-            !state.showLanTransferOverlay,
-        drawerContent = {
-            SidebarDrawer(
-                currentPath = state.currentPath,
-                volumes = state.volumes,
-                builtInShortcuts = state.builtInShortcuts,
-                customFavorites = state.customFavorites,
-                shizukuStatus = state.shizukuStatus,
-                themeMode = state.themeMode,
-                themeStyle = state.themeStyle,
-                mediaOpenBehavior = state.mediaOpenBehavior,
-                isUsageChartMode = state.isUsageChartMode,
-                isRecentsMode = state.isRecentsMode,
-                isTrashMode = state.isTrashMode,
-                isVaultMode = state.isVaultMode,
-                vaultState = state.vaultState,
-                isSplitPaneMode = state.isSplitPaneMode,
-                activeTagView = state.activeTagView,
-                tagCounts = state.tagCounts,
-                trashSummary = state.trashSummary,
-                isLanServerRunning = state.lanServerState.isRunning,
-                currentRefreshRateHz = currentRefreshRateHz,
-                maxRefreshRateHz = maxRefreshRateHz,
-                onNavigate = { target ->
-                    if (state.isSplitPaneMode && state.activeSplitPane == SplitPaneSide.BOTTOM) {
-                        viewModel.navigateSecondaryPane(target)
-                    } else {
-                        viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
-                        viewModel.navigateTo(target)
-                    }
-                    scope.launch { drawerState.close() }
-                },
-                onOpenRecents = {
-                    viewModel.setRecentsMode(true)
-                    scope.launch { drawerState.close() }
-                },
-                onOpenTrash = {
-                    viewModel.setTrashMode(true)
-                    scope.launch { drawerState.close() }
-                },
-                onOpenVault = {
-                    viewModel.setVaultMode(true)
-                    scope.launch { drawerState.close() }
-                },
-                onOpenLanTransfer = {
-                    viewModel.setLanTransferVisible(true)
-                    scope.launch { drawerState.close() }
-                },
-                onToggleSplitPane = {
-                    viewModel.toggleSplitPaneMode()
-                    scope.launch { drawerState.close() }
-                },
-                onOpenTag = { tag ->
-                    viewModel.openTagView(tag)
-                    scope.launch { drawerState.close() }
-                },
-                onOpenStorageAnalyzer = { rootPath ->
-                    viewModel.openUsageChartAt(rootPath)
-                    scope.launch { drawerState.close() }
-                },
-                onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
-                onThemeModeSelected = viewModel::setThemeMode,
-                onThemeStyleSelected = viewModel::setThemeStyle,
-                onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
-                latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
-                onOpenAppUpdates = {
-                    viewModel.openAppUpdateOverlay()
-                    scope.launch { drawerState.close() }
-                },
-                onOpenChangelog = {
-                    viewModel.openChangelogHistory()
-                    scope.launch { drawerState.close() }
-                }
-            )
+    val onSidebarNavigate: (String) -> Unit = { target ->
+        if (state.isSplitPaneMode && state.activeSplitPane == SplitPaneSide.BOTTOM) {
+            viewModel.navigateSecondaryPane(target)
+        } else {
+            viewModel.saveScrollIndex(state.currentPath, listState.firstVisibleItemIndex)
+            viewModel.navigateTo(target)
         }
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            Scaffold(
-                topBar = {
-                    TopBrowserBar(
-                        breadcrumbs = state.breadcrumbs,
-                        tabs = state.tabs,
-                        activeTabId = state.activeTabId,
-                        isSearchActive = state.isSearchActive,
-                        searchQuery = state.searchQuery,
-                        searchScopeMode = state.searchScopeMode,
-                        searchFilter = state.searchFilter,
-                        contentSearchCaseSensitive = state.contentSearchState.caseSensitive,
-                        contentSearchRegex = state.contentSearchState.useRegex,
-                        isSearchingDeep = state.isSearchingDeep,
-                        searchLocationLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
-                        canIncludeRestrictedInSearch = state.canIncludeRestrictedInSearch,
-                        searchIncludeRestricted = state.searchIncludeRestricted,
-                        searchElapsedMs = state.searchElapsedMs,
-                        searchResultTruncated = state.searchResultTruncated,
-                        itemCount = when {
-                            state.isVaultMode -> state.vaultState.entries.size
-                            state.isTrashMode -> state.trashedItems.size
-                            state.isRecentsMode -> state.recentFiles.size
-                            state.activeTagView != null -> state.taggedFiles.size
-                            else -> state.items.size
-                        },
-                        transferTask = state.transferTask,
-                        showTabStrip = state.isTabSwitcherVisible,
-                        isUsageChartMode = state.isUsageChartMode,
-                        isRecentsMode = state.isRecentsMode,
-                        isTrashMode = state.isTrashMode,
-                        isVaultMode = state.isVaultMode,
-                        isSplitPaneMode = state.isSplitPaneMode,
-                        activeTagTitle = state.activeTagView?.label,
-                        isLanServerRunning = state.lanServerState.isRunning,
-                        hasAppUpdate = state.appUpdateState.hasUpdateBadge,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+        if (!adaptive.usePermanentSidebar) scope.launch { drawerState.close() }
+    }
+    val closeDrawerIfModal: () -> Unit = {
+        if (!adaptive.usePermanentSidebar) scope.launch { drawerState.close() }
+    }
+
+    val mainScaffold: @Composable () -> Unit = {
+        Scaffold(
+            topBar = {
+                TopBrowserBar(
+                    breadcrumbs = state.breadcrumbs,
+                    tabs = state.tabs,
+                    activeTabId = state.activeTabId,
+                    isSearchActive = state.isSearchActive,
+                    searchQuery = state.searchQuery,
+                    searchScopeMode = state.searchScopeMode,
+                    searchFilter = state.searchFilter,
+                    contentSearchCaseSensitive = state.contentSearchState.caseSensitive,
+                    contentSearchRegex = state.contentSearchState.useRegex,
+                    isSearchingDeep = state.isSearchingDeep,
+                    searchLocationLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
+                    canIncludeRestrictedInSearch = state.canIncludeRestrictedInSearch,
+                    searchIncludeRestricted = state.searchIncludeRestricted,
+                    searchElapsedMs = state.searchElapsedMs,
+                    searchResultTruncated = state.searchResultTruncated,
+                    itemCount = when {
+                        state.isVaultMode -> state.vaultState.entries.size
+                        state.isTrashMode -> state.trashedItems.size
+                        state.isRecentsMode -> state.recentFiles.size
+                        state.activeTagView != null -> state.taggedFiles.size
+                        else -> state.items.size
+                    },
+                    transferTask = state.transferTask,
+                    showTabStrip = state.isTabSwitcherVisible,
+                    isUsageChartMode = state.isUsageChartMode,
+                    isRecentsMode = state.isRecentsMode,
+                    isTrashMode = state.isTrashMode,
+                    isVaultMode = state.isVaultMode,
+                    isSplitPaneMode = state.isSplitPaneMode,
+                    activeTagTitle = state.activeTagView?.label,
+                    isLanServerRunning = state.lanServerState.isRunning,
+                    hasAppUpdate = state.appUpdateState.hasUpdateBadge,
+                    isPermanentSidebarShown = adaptive.usePermanentSidebar && permanentSidebarExpanded,
+                    onOpenDrawer = {
+                        if (adaptive.usePermanentSidebar) {
+                            permanentSidebarExpanded = !permanentSidebarExpanded
+                        } else {
+                            scope.launch { drawerState.open() }
+                        }
+                    },
                         onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
                         onToggleSplitPane = viewModel::toggleSplitPaneMode,
                         onBreadcrumbClick = { path ->
@@ -781,6 +803,140 @@ private fun FolioBrowserScreen(
                     )
                 }
             }
+        }
+
+    Box(Modifier.fillMaxSize()) {
+        if (adaptive.usePermanentSidebar) {
+            Row(Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = permanentSidebarExpanded,
+                    enter = fadeIn() + expandHorizontally(),
+                    exit = fadeOut() + shrinkHorizontally()
+                ) {
+                    PermanentTabletSidebar(
+                        currentPath = state.currentPath,
+                        volumes = state.volumes,
+                        builtInShortcuts = state.builtInShortcuts,
+                        customFavorites = state.customFavorites,
+                        shizukuStatus = state.shizukuStatus,
+                        themeMode = state.themeMode,
+                        themeStyle = state.themeStyle,
+                        mediaOpenBehavior = state.mediaOpenBehavior,
+                        isUsageChartMode = state.isUsageChartMode,
+                        isRecentsMode = state.isRecentsMode,
+                        isTrashMode = state.isTrashMode,
+                        isVaultMode = state.isVaultMode,
+                        vaultState = state.vaultState,
+                        isSplitPaneMode = state.isSplitPaneMode,
+                        activeTagView = state.activeTagView,
+                        tagCounts = state.tagCounts,
+                        trashSummary = state.trashSummary,
+                        isLanServerRunning = state.lanServerState.isRunning,
+                        currentRefreshRateHz = currentRefreshRateHz,
+                        maxRefreshRateHz = maxRefreshRateHz,
+                        onNavigate = onSidebarNavigate,
+                        onOpenRecents = { viewModel.setRecentsMode(true) },
+                        onOpenTrash = { viewModel.setTrashMode(true) },
+                        onOpenVault = { viewModel.setVaultMode(true) },
+                        onOpenLanTransfer = { viewModel.setLanTransferVisible(true) },
+                        onToggleSplitPane = viewModel::toggleSplitPaneMode,
+                        onOpenTag = viewModel::openTagView,
+                        onOpenStorageAnalyzer = viewModel::openUsageChartAt,
+                        onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
+                        onThemeModeSelected = viewModel::setThemeMode,
+                        onThemeStyleSelected = viewModel::setThemeStyle,
+                        onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
+                        latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
+                        onOpenAppUpdates = viewModel::openAppUpdateOverlay,
+                        onOpenChangelog = viewModel::openChangelogHistory
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    mainScaffold()
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !state.appUpdateState.isVisible &&
+                    state.previewState is PreviewModalState.None &&
+                    !state.isTabSwitcherVisible &&
+                    state.zipBrowserState == null &&
+                    !state.showLanTransferOverlay,
+                drawerContent = {
+                    SidebarDrawer(
+                        currentPath = state.currentPath,
+                        volumes = state.volumes,
+                        builtInShortcuts = state.builtInShortcuts,
+                        customFavorites = state.customFavorites,
+                        shizukuStatus = state.shizukuStatus,
+                        themeMode = state.themeMode,
+                        themeStyle = state.themeStyle,
+                        mediaOpenBehavior = state.mediaOpenBehavior,
+                        isUsageChartMode = state.isUsageChartMode,
+                        isRecentsMode = state.isRecentsMode,
+                        isTrashMode = state.isTrashMode,
+                        isVaultMode = state.isVaultMode,
+                        vaultState = state.vaultState,
+                        isSplitPaneMode = state.isSplitPaneMode,
+                        activeTagView = state.activeTagView,
+                        tagCounts = state.tagCounts,
+                        trashSummary = state.trashSummary,
+                        isLanServerRunning = state.lanServerState.isRunning,
+                        currentRefreshRateHz = currentRefreshRateHz,
+                        maxRefreshRateHz = maxRefreshRateHz,
+                        onNavigate = onSidebarNavigate,
+                        onOpenRecents = {
+                            viewModel.setRecentsMode(true)
+                            closeDrawerIfModal()
+                        },
+                        onOpenTrash = {
+                            viewModel.setTrashMode(true)
+                            closeDrawerIfModal()
+                        },
+                        onOpenVault = {
+                            viewModel.setVaultMode(true)
+                            closeDrawerIfModal()
+                        },
+                        onOpenLanTransfer = {
+                            viewModel.setLanTransferVisible(true)
+                            closeDrawerIfModal()
+                        },
+                        onToggleSplitPane = {
+                            viewModel.toggleSplitPaneMode()
+                            closeDrawerIfModal()
+                        },
+                        onOpenTag = { tag ->
+                            viewModel.openTagView(tag)
+                            closeDrawerIfModal()
+                        },
+                        onOpenStorageAnalyzer = { rootPath ->
+                            viewModel.openUsageChartAt(rootPath)
+                            closeDrawerIfModal()
+                        },
+                        onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
+                        onThemeModeSelected = viewModel::setThemeMode,
+                        onThemeStyleSelected = viewModel::setThemeStyle,
+                        onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
+                        latestUpdateTag = state.appUpdateState.latestAvailableRelease?.tagName,
+                        onOpenAppUpdates = {
+                            viewModel.openAppUpdateOverlay()
+                            closeDrawerIfModal()
+                        },
+                        onOpenChangelog = {
+                            viewModel.openChangelogHistory()
+                            closeDrawerIfModal()
+                        }
+                    )
+                }
+            ) {
+                mainScaffold()
+            }
+        }
 
             // LAN Web Transfer (Android <-> Mac / Windows) Control Panel
             val primaryRootPath = state.volumes.firstOrNull { it.isPrimary }?.rootPath ?: "/storage/emulated/0"
@@ -895,7 +1051,6 @@ private fun FolioBrowserScreen(
                     onDismiss = viewModel::closeAppUpdateOverlay
                 )
             }
-        }
     }
 
     if (showSortSheet) {

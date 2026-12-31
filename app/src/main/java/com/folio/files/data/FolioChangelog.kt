@@ -18,6 +18,17 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 26,
+            versionName = "1.10.0",
+            title = "全面适配安卓平板 · 桌面级常驻侧边栏 & 左右双栏 & 键盘快捷键",
+            highlights = listOf(
+                "全面解锁安卓平板与折叠屏的横竖屏自由旋转、分屏与自由窗口无缝适配（支持大屏无重启平滑切换，同步修复视频退出时强制回竖屏的问题）",
+                "平板宽屏（≥840dp）自动升级为类 iPadOS / macOS 访达的「常驻可折叠左侧边栏」，顶栏一键即可收起或展开，手机竖屏维持原有抽屉体验",
+                "宽屏下「双栏分屏」自动升级为「左右并排双栏」（支持左右拖动中轴调整宽度与一键左右互传/差异对比/同步），「空间占用圆环」升级为「左圆环 + 右占用排行」并排联动视图",
+                "平板网格自动扩展至 4–7 列、列表模式呈现桌面级对齐列头（名称 / 大小 / 修改日期）、多页面卡片扩展至 3–4 列、局域网与更新页自动居中限宽，并原生支持平板外接蓝牙/磁吸键盘快捷键（Ctrl+F 搜索 / T 新页 / W 关页 / D 双栏 / R 刷新 / A 全选 / C·X·V 复制剪切粘贴）"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 25,
             versionName = "1.9.7",
             title = "WebSocket 极速跟手操控 · 经典三大导航键 · 更新进度条 120Hz 丝滑优化",

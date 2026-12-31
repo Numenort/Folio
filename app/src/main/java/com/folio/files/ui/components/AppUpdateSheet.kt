@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.files.BuildConfig
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.update.GitHubReleaseItem
 import com.folio.files.update.GitHubUpdateEngine
 import com.folio.files.update.VersionRelation
@@ -122,6 +124,7 @@ fun AppUpdateOverlay(
     onDismiss: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
+    val maxSheetWidth = LocalFolioAdaptiveMetrics.current.centeredSheetMaxWidthDp
     var showNewerOnly by remember { mutableStateOf(false) }
 
     val newerCount = remember(state.releases) {
@@ -249,6 +252,17 @@ fun AppUpdateOverlay(
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
             // Active download progress / permission / install ready card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let { m -> if (maxSheetWidth > 0) m.widthIn(max = maxSheetWidth.dp) else m }
+                ) {
             AnimatedVisibility(
                 visible = state.isDownloading || state.readyApkFile != null || state.needsInstallPermission,
                 enter = fadeIn() + expandVertically(),
@@ -482,6 +496,8 @@ fun AppUpdateOverlay(
                             }
                         }
                     }
+                }
+            }
                 }
             }
         }

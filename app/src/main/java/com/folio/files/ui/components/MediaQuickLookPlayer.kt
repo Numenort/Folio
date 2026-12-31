@@ -509,7 +509,7 @@ fun MediaQuickLookPlayer(
             activeSurface = null
             ReverseMediaEngine.cleanupReverseCache(context)
             if (isLandscape) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
     }
@@ -671,7 +671,7 @@ fun MediaQuickLookPlayer(
         act.requestedOrientation = if (isLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         hudInteractionTick++
     }

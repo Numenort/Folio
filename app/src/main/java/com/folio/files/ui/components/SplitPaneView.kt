@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,12 +25,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +62,7 @@ import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.DirectoryAccessState
 import com.folio.files.model.FileNode
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 
 enum class SplitPaneSide {
     TOP,
@@ -108,8 +113,119 @@ fun SplitPaneView(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
+    var containerWidthPx by remember { mutableFloatStateOf(1200f) }
     var containerHeightPx by remember { mutableFloatStateOf(1000f) }
+
+    val topSelCount = topSelectedPaths.size
+    val bottomSelCount = bottomState.selectedPaths.size
+
+    if (adaptive.useSideBySideSplitPane) {
+        // TABLET / LANDSCAPE: Desktop-grade Side-by-Side Left / Right Dual Pane!
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .navigationBarsPadding()
+                .onSizeChanged { if (it.width > 0) containerWidthPx = it.width.toFloat() }
+        ) {
+            SplitPaneHalf(
+                label = "左栏",
+                title = topTitle,
+                pathSubtitle = topPath.removePrefix("/storage/emulated/0").ifEmpty { "内部存储" },
+                canGoUp = topCanGoUp,
+                items = topItems,
+                selectedPaths = topSelectedPaths,
+                isLoading = topLoading,
+                isActive = activePane == SplitPaneSide.TOP,
+                tagsByPath = tagsByPath,
+                onActivate = { onActivatePane(SplitPaneSide.TOP) },
+                onNavigateUp = onTopNavigateUp,
+                onItemClick = onTopItemClick,
+                onItemLongClick = onTopItemLongClick,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(splitFraction.coerceIn(0.28f, 0.72f))
+            )
+
+            // Vertical draggable divider & cross-pane action bridge
+            Column(
+                modifier = Modifier
+                    .width(64.dp)
+                    .fillMaxHeight()
+                    .background(palette.surfaceSubtle)
+                    .border(0.5.dp, palette.hairline)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val deltaFrac = dragAmount / containerWidthPx.coerceAtLeast(400f)
+                            splitFraction = (splitFraction + deltaFrac).coerceIn(0.28f, 0.72f)
+                        }
+                    }
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = "左右拖动调整双栏宽度",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                when {
+                    topSelCount > 0 -> {
+                        Text(
+                            text = "左 $topSelCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent
+                        )
+                        VerticalBridgeActionButton(Icons.Rounded.ContentCopy, "复制→", palette.accent, onCopyTopToBottom)
+                        VerticalBridgeActionButton(Icons.AutoMirrored.Rounded.DriveFileMove, "移动→", palette.textPrimary, onMoveTopToBottom)
+                        VerticalBridgeActionButton(Icons.Rounded.Close, "取消", palette.textMuted, onTopClearSelection)
+                    }
+                    bottomSelCount > 0 -> {
+                        Text(
+                            text = "右 $bottomSelCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent
+                        )
+                        VerticalBridgeActionButton(Icons.Rounded.ContentCopy, "←复制", palette.accent, onCopyBottomToTop)
+                        VerticalBridgeActionButton(Icons.AutoMirrored.Rounded.DriveFileMove, "←移动", palette.textPrimary, onMoveBottomToTop)
+                        VerticalBridgeActionButton(Icons.Rounded.Close, "取消", palette.textMuted, onBottomClearSelection)
+                    }
+                    else -> {
+                        VerticalBridgeActionButton(Icons.AutoMirrored.Rounded.CompareArrows, "对比", palette.accent, onOpenFolderDiff)
+                        VerticalBridgeActionButton(Icons.Rounded.SwapHoriz, "互换", palette.textSecondary, onSwapPanes)
+                        VerticalBridgeActionButton(Icons.Rounded.Sync, "同步", palette.textSecondary, onSyncBottomToTop)
+                        VerticalBridgeActionButton(Icons.Rounded.Close, "退出", palette.textMuted, onCloseSplitMode)
+                    }
+                }
+            }
+
+            SplitPaneHalf(
+                label = "右栏",
+                title = bottomState.breadcrumbs.lastOrNull()?.label ?: "内部存储",
+                pathSubtitle = bottomState.currentPath.removePrefix("/storage/emulated/0").ifEmpty { "内部存储" },
+                canGoUp = bottomState.breadcrumbs.size > 1,
+                items = bottomState.items,
+                selectedPaths = bottomState.selectedPaths,
+                isLoading = bottomState.isLoading,
+                isActive = activePane == SplitPaneSide.BOTTOM,
+                tagsByPath = tagsByPath,
+                onActivate = { onActivatePane(SplitPaneSide.BOTTOM) },
+                onNavigateUp = onBottomNavigateUp,
+                onItemClick = onBottomItemClick,
+                onItemLongClick = onBottomItemLongClick,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight((1f - splitFraction).coerceIn(0.28f, 0.72f))
+            )
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -138,9 +254,6 @@ fun SplitPaneView(
         )
 
         // CENTER DRAGGABLE TRANSFER BRIDGE BAR
-        val topSelCount = topSelectedPaths.size
-        val bottomSelCount = bottomState.selectedPaths.size
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -206,7 +319,7 @@ fun SplitPaneView(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        BridgeActionPill(Icons.Rounded.CompareArrows, "差异对比", palette.accent, onOpenFolderDiff)
+                        BridgeActionPill(Icons.AutoMirrored.Rounded.CompareArrows, "差异对比", palette.accent, onOpenFolderDiff)
                         BridgeActionPill(Icons.Rounded.SwapVert, "互换", palette.textSecondary, onSwapPanes)
                         BridgeActionPill(Icons.Rounded.Sync, "同步", palette.textSecondary, onSyncBottomToTop)
                         IconButton(onClick = onCloseSplitMode, modifier = Modifier.size(28.dp)) {
@@ -414,6 +527,36 @@ private fun BridgeActionPill(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = tint
+        )
+    }
+}
+
+@Composable
+private fun VerticalBridgeActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surfaceElevated)
+            .border(0.5.dp, palette.hairline, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1
         )
     }
 }

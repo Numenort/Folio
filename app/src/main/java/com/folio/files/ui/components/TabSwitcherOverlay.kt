@@ -72,6 +72,7 @@ import com.folio.files.model.FileCategory
 import com.folio.files.model.StorageVolumeInfo
 import com.folio.files.model.TabPreviewRow
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 
 /**
  * Mobile browser-style visual Multi-Page Tab Switcher (Chrome / Safari inspired).
@@ -154,9 +155,10 @@ fun TabSwitcherOverlay(
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-            // 2-Column Visual Page Cards Grid
+            // Adaptive Multi-Column Visual Page Cards Grid (2 on phone, 3-4 on tablets)
+            val tabColumns = LocalFolioAdaptiveMetrics.current.tabSwitcherColumns
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Fixed(tabColumns),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

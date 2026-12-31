@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,6 +78,7 @@ import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.lan.ScreenResolutionPreset
 import com.folio.files.lan.ScreenStreamCodecMode
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.util.FileFormatters
 
 /**
@@ -191,13 +193,21 @@ fun LanTransferOverlay(
         }
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-        Column(
+        val maxSheetWidth = LocalFolioAdaptiveMetrics.current.centeredSheetMaxWidthDp
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { m -> if (maxSheetWidth > 0) m.widthIn(max = maxSheetWidth.dp) else m }
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Auto-stopped gentle banner
             if (!serverState.isRunning && !serverState.autoStoppedMessage.isNullOrBlank()) {
                 Row(
@@ -1060,6 +1070,7 @@ fun LanTransferOverlay(
                 }
             }
             Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }

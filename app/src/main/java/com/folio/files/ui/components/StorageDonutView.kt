@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,8 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -40,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -64,6 +68,7 @@ import com.folio.files.model.FileNode
 import com.folio.files.model.StorageAnalysisState
 import com.folio.files.model.StorageUsageItem
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.util.FileFormatters
 import java.util.Locale
 
@@ -98,6 +103,7 @@ fun StorageDonutView(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
 
     if (accessState != DirectoryAccessState.ACCESSIBLE &&
         accessState != DirectoryAccessState.PARTIAL_SAF_ACCESS
@@ -114,6 +120,98 @@ fun StorageDonutView(
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )
+        }
+        return
+    }
+
+    if (adaptive.useSideBySideAnalytics) {
+        // TABLET LANDSCAPE: Side-by-side Donut Chart (left) + Ranked Usage Breakdown (right)
+        Row(
+            modifier = modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(0.45f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 92.dp)
+            ) {
+                DonutSummaryCard(
+                    currentTitle = currentTitle,
+                    canNavigateUp = canNavigateUp,
+                    analysis = analysis,
+                    onSliceClick = onSliceClick,
+                    onNavigateUp = onNavigateUp,
+                    onForceRefresh = onForceRefresh,
+                    onCloseChartMode = onCloseChartMode
+                )
+            }
+            VerticalDivider(thickness = 0.5.dp, color = palette.hairline)
+            LazyColumn(
+                modifier = Modifier
+                    .weight(0.55f)
+                    .fillMaxHeight(),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 92.dp)
+            ) {
+                item(key = "__breakdown_header__") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "按空间占用排序",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${analysis.rankedItems.size} 项",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                }
+                if (analysis.rankedItems.isEmpty() && !analysis.isScanning) {
+                    item(key = "__empty_usage__") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = palette.textMuted.copy(alpha = 0.6f),
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "当前目录为空",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textMuted
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = analysis.rankedItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "usage_dir" else "usage_file" }
+                    ) { item ->
+                        StorageUsageBreakdownRow(
+                            item = item,
+                            onClick = { onItemClick(item) },
+                            onLongClick = { item.node?.let(onItemLongClick) }
+                        )
+                    }
+                }
+            }
         }
         return
     }

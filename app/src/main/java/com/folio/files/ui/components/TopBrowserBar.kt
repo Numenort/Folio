@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +72,7 @@ import com.folio.files.model.TimeFilterPreset
 import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 
 @Composable
 fun TopBrowserBar(
@@ -100,6 +102,7 @@ fun TopBrowserBar(
     activeTagTitle: String? = null,
     isLanServerRunning: Boolean = false,
     hasAppUpdate: Boolean = false,
+    isPermanentSidebarShown: Boolean = false,
     onOpenDrawer: () -> Unit,
     onOpenLanTransfer: () -> Unit = {},
     onToggleSplitPane: () -> Unit = {},
@@ -123,6 +126,7 @@ fun TopBrowserBar(
 ) {
     val palette = FolioThemeTokens.palette
     val themeStyle = FolioThemeTokens.style
+    val adaptive = LocalFolioAdaptiveMetrics.current
 
     Box(
         modifier = Modifier
@@ -174,11 +178,11 @@ fun TopBrowserBar(
                 IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Menu,
-                            contentDescription = "打开侧边栏",
-                            tint = palette.textPrimary
+                            imageVector = if (adaptive.usePermanentSidebar) Icons.Rounded.ViewSidebar else Icons.Rounded.Menu,
+                            contentDescription = if (adaptive.usePermanentSidebar) "切换左侧边栏" else "打开侧边栏",
+                            tint = if (adaptive.usePermanentSidebar && isPermanentSidebarShown) palette.accent else palette.textPrimary
                         )
-                        if (hasAppUpdate) {
+                        if (hasAppUpdate && !isPermanentSidebarShown) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -213,7 +217,7 @@ fun TopBrowserBar(
                                 isTrashMode -> "本地回收站"
                                 isRecentsMode -> "最近文件"
                                 activeTagTitle != null -> "标签 · $activeTagTitle"
-                                isSplitPaneMode -> "上下双栏分屏"
+                                isSplitPaneMode -> if (adaptive.useSideBySideSplitPane) "左右双栏分屏" else "上下双栏分屏"
                                 else -> breadcrumbs.lastOrNull()?.label ?: "Folio"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -228,7 +232,7 @@ fun TopBrowserBar(
                             isTrashMode -> "保留 30 天 · $itemCount 项"
                             isRecentsMode -> "按修改时间排序 · $itemCount 项"
                             activeTagTitle != null -> "跨目录聚合 · $itemCount 项"
-                            isSplitPaneMode -> "长按选中后可一键跨栏复制/移动"
+                            isSplitPaneMode -> if (adaptive.useSideBySideSplitPane) "拖动中轴调宽 · 选中可一键左右互传" else "长按选中后可一键跨栏复制/移动"
                             else -> "$itemCount 项"
                         },
                         style = MaterialTheme.typography.labelSmall,

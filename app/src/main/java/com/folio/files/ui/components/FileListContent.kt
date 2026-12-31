@@ -79,6 +79,7 @@ import com.folio.files.model.FileNode
 import com.folio.files.model.ShizukuStatus
 import com.folio.files.model.ViewDensity
 import com.folio.files.ui.theme.FolioThemeTokens
+import com.folio.files.ui.theme.LocalFolioAdaptiveMetrics
 import com.folio.files.util.FileFormatters
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -112,6 +113,7 @@ fun FileListContent(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
 
     when (accessState) {
         DirectoryAccessState.NEEDS_STORAGE_PERMISSION -> {
@@ -159,9 +161,10 @@ fun FileListContent(
             Box(Modifier.fillMaxSize()) {
                 when (viewDensity) {
                     ViewDensity.GRID -> {
+                        val gridCols = adaptive.gridColumns
                         LazyVerticalGrid(
                             state = gridState,
-                            columns = GridCells.Fixed(3),
+                            columns = GridCells.Fixed(gridCols),
                             contentPadding = PaddingValues(
                                 start = 12.dp,
                                 end = 12.dp,
@@ -173,7 +176,7 @@ fun FileListContent(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) {
-                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(gridCols) }) {
                                     PartialSafBanner(
                                         count = items.size,
                                         onOpenAppSafPicker = onOpenAppSafPicker,
@@ -209,50 +212,91 @@ fun FileListContent(
                     }
                     ViewDensity.COMFORTABLE, ViewDensity.COMPACT -> {
                         val compact = viewDensity == ViewDensity.COMPACT
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(
-                                top = 6.dp,
-                                bottom = bottomPaddingDp.dp
-                            ),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) {
-                                item(key = "__partial_saf_banner__", contentType = "banner") {
-                                    PartialSafBanner(
-                                        count = items.size,
-                                        onOpenAppSafPicker = onOpenAppSafPicker,
-                                        onRequestDirectSafGrant = onRequestDirectSafGrant,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        val wideColumns = adaptive.useWideListColumns
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (wideColumns) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.surfaceSubtle.copy(alpha = 0.72f))
+                                        .padding(start = 70.dp, end = 52.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "名称",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textMuted,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "大小",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textMuted,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(88.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = "修改日期",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textMuted,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(114.dp)
                                     )
                                 }
+                                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                             }
-                            items(
-                                items = items,
-                                key = { it.path },
-                                contentType = {
-                                    when {
-                                        it.isDirectory -> "dir"
-                                        it.isImage || it.isVideo -> "media"
-                                        else -> "file"
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(
+                                    top = if (wideColumns) 2.dp else 6.dp,
+                                    bottom = bottomPaddingDp.dp
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                if (accessState == DirectoryAccessState.PARTIAL_SAF_ACCESS) {
+                                    item(key = "__partial_saf_banner__", contentType = "banner") {
+                                        PartialSafBanner(
+                                            count = items.size,
+                                            onOpenAppSafPicker = onOpenAppSafPicker,
+                                            onRequestDirectSafGrant = onRequestDirectSafGrant,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                        )
                                     }
                                 }
-                            ) { node ->
-                                val normNodePath = PathRouter.normalize(node.path)
-                                FileListRow(
-                                    node = node,
-                                    isSelected = node.path in selectedPaths,
-                                    isHighlighted = highlightedPath != null && normNodePath == highlightedPath,
-                                    tags = tagsByPath[normNodePath].orEmpty(),
-                                    compact = compact,
-                                    showParentSubpath = showLocateFolderActions,
-                                    searchRootPath = if (showLocateFolderActions) currentPath else null,
-                                    onItemClick = onItemClick,
-                                    onItemLongClick = onItemLongClick,
-                                    onIconClick = onIconClick,
-                                    onItemMenuClick = onItemMenuClick,
-                                    onLocateFolder = if (showLocateFolderActions) onLocateFolder else null
-                                )
+                                items(
+                                    items = items,
+                                    key = { it.path },
+                                    contentType = {
+                                        when {
+                                            it.isDirectory -> "dir"
+                                            it.isImage || it.isVideo -> "media"
+                                            else -> "file"
+                                        }
+                                    }
+                                ) { node ->
+                                    val normNodePath = PathRouter.normalize(node.path)
+                                    FileListRow(
+                                        node = node,
+                                        isSelected = node.path in selectedPaths,
+                                        isHighlighted = highlightedPath != null && normNodePath == highlightedPath,
+                                        tags = tagsByPath[normNodePath].orEmpty(),
+                                        compact = compact,
+                                        wideColumns = wideColumns,
+                                        showParentSubpath = showLocateFolderActions,
+                                        searchRootPath = if (showLocateFolderActions) currentPath else null,
+                                        onItemClick = onItemClick,
+                                        onItemLongClick = onItemLongClick,
+                                        onIconClick = onIconClick,
+                                        onItemMenuClick = onItemMenuClick,
+                                        onLocateFolder = if (showLocateFolderActions) onLocateFolder else null
+                                    )
+                                }
                             }
                         }
 
@@ -284,6 +328,7 @@ private fun FileListRow(
     isHighlighted: Boolean,
     tags: Set<FinderTagColor>,
     compact: Boolean,
+    wideColumns: Boolean = false,
     showParentSubpath: Boolean,
     searchRootPath: String?,
     onItemClick: (FileNode) -> Unit,
@@ -293,6 +338,7 @@ private fun FileListRow(
     onLocateFolder: ((FileNode) -> Unit)?
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val iconSize = if (compact) 34.dp else 42.dp
     val verticalPad = if (compact) 7.dp else 10.dp
     val targetBg = when {
@@ -399,34 +445,36 @@ private fun FileListRow(
                 }
             }
 
-            Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
+            if (!wideColumns) {
+                Spacer(Modifier.height(if (compact) 1.dp else 3.dp))
 
-            val baseMeta = remember(node.displayMeta, node.size, node.lastModified, node.isDirectory) {
-                node.displayMeta.ifEmpty {
-                    buildString(32) {
-                        if (!node.isDirectory && node.size >= 0L) {
-                            append(FileFormatters.formatSize(node.size))
-                        } else if (node.isDirectory && node.childCount >= 0) {
-                            append(node.childCount)
-                            append(" 项")
-                        }
-                        val date = FileFormatters.formatRelativeDate(node.lastModified)
-                        if (date.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(date)
+                val baseMeta = remember(node.displayMeta, node.size, node.lastModified, node.isDirectory) {
+                    node.displayMeta.ifEmpty {
+                        buildString(32) {
+                            if (!node.isDirectory && node.size >= 0L) {
+                                append(FileFormatters.formatSize(node.size))
+                            } else if (node.isDirectory && node.childCount >= 0) {
+                                append(node.childCount)
+                                append(" 项")
+                            }
+                            val date = FileFormatters.formatRelativeDate(node.lastModified)
+                            if (date.isNotEmpty()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(date)
+                            }
                         }
                     }
                 }
-            }
 
-            if (baseMeta.isNotEmpty()) {
-                Text(
-                    text = baseMeta,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (baseMeta.isNotEmpty()) {
+                    Text(
+                        text = baseMeta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (showParentSubpath) {
@@ -463,6 +511,37 @@ private fun FileListRow(
                     }
                 }
             }
+        }
+
+        if (wideColumns) {
+            val sizeText = remember(node.isDirectory, node.size, node.childCount) {
+                when {
+                    !node.isDirectory && node.size >= 0L -> FileFormatters.formatSize(node.size)
+                    node.isDirectory && node.childCount >= 0 -> "${node.childCount} 项"
+                    else -> "—"
+                }
+            }
+            val dateText = remember(node.lastModified) {
+                FileFormatters.formatRelativeDate(node.lastModified).ifEmpty { "—" }
+            }
+            Text(
+                text = sizeText,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.textSecondary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(88.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = dateText,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.textMuted,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(114.dp)
+            )
+            Spacer(Modifier.width(6.dp))
         }
 
         if (showParentSubpath && onLocateFolder != null) {
@@ -518,6 +597,7 @@ private fun SmartFileNameText(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val textColor = if (isHidden) palette.textSecondary else palette.textPrimary
     val style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
     val dotIdx = if (isDirectory || name.length <= 26) -1 else name.lastIndexOf('.')
@@ -567,6 +647,7 @@ private fun FileGridCell(
     onLocateFolder: ((FileNode) -> Unit)?
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val cellBg = when {
         isSelected -> palette.accentSoft.copy(alpha = 0.7f)
         isHighlighted -> palette.accentSoft.copy(alpha = 0.85f)
@@ -656,6 +737,7 @@ private fun FastScrollerOverlay(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val scope = rememberCoroutineScope()
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
     val scrollFraction by remember(totalItems) {
@@ -707,6 +789,7 @@ private fun PartialSafBanner(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -749,6 +832,7 @@ private fun StoragePermissionPrompt(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -814,6 +898,7 @@ private fun RestrictedDirectoryPrompt(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     val folderLabel = if (currentPath.contains("/obb")) "Android/obb" else "Android/data"
 
     Box(
@@ -951,6 +1036,7 @@ private fun EmptyFolderState(
     modifier: Modifier = Modifier
 ) {
     val palette = FolioThemeTokens.palette
+    val adaptive = LocalFolioAdaptiveMetrics.current
     Column(
         modifier = modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
