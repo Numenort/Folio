@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 21,
+            versionName = "1.9.3",
+            title = "局域网实时投屏硬编升级：零拷贝 H.264 60FPS · 省流约 90%",
+            highlights = listOf(
+                "彻底重构局域网实时屏幕共享传输引擎：从 CPU 逐帧 JPEG 升级为「VirtualDisplay → MediaCodec 硬件 H.264 零拷贝编码 → 纯原生流式 fMP4 封装 → 浏览器 MSE 硬件解码」，消除 GPU→CPU 像素拷贝，1080p 下可轻松跑满 55–60 FPS，单包体积与带宽直降 85%–95%（静止画面仅几十 KB/s）",
+                "手机端与电脑网页端均新增「编码模式（H.264 极速 / MJPEG 兼容）」与「码率上限（2M 省流 / 4M 均衡 / 8M 高清 / 14M 超清）」实时热切换（改码率零断流），并保留老旧浏览器自动降级 MJPEG 能力",
+                "电脑端投屏影院新增实时缓冲延迟（ms）与平均包体积监控、低延迟直播追帧与自动内存回收，支持手机横竖屏/分辨率变化无缝自动重连，以及 H.264 模式下直接从视频画面秒出原画无损 PNG 截屏"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 20,
             versionName = "1.9.2",
             title = "浏览器式多页面卡片切换视图",

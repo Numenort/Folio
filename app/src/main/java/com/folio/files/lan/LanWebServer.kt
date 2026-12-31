@@ -595,6 +595,7 @@ class LanWebServer(
                 method == "GET" && path == "/api/screen/stats" -> handleScreenStats(output)
                 method == "POST" && path == "/api/screen/config" -> handleScreenConfig(input, output, headers)
                 method == "GET" && path == "/api/screen/snapshot" -> handleScreenSnapshot(output)
+                method == "GET" && path == "/api/screen/h264" -> handleScreenH264Stream(socket, output, clientIp)
                 method == "GET" && path == "/api/screen/stream" -> handleScreenStream(socket, output, clientIp)
                 method == "GET" && path == "/api/clipboard" -> {
                     sendJson(output, 200, "OK", mapOf("text" to _state.value.clipboardText))
@@ -640,9 +641,126 @@ class LanWebServer(
         val resId = obj["resolution"]?.toString()?.takeIf { it.isNotBlank() }
         val fps = (obj["fps"] as? Number)?.toInt() ?: obj["fps"]?.toString()?.toIntOrNull()
         val quality = (obj["quality"] as? Number)?.toInt() ?: obj["quality"]?.toString()?.toIntOrNull()
-        mirror.updateConfig(resolutionId = resId, fps = fps, quality = quality)
+        val bitrateMbps = (obj["bitrateMbps"] as? Number)?.toInt() ?: obj["bitrateMbps"]?.toString()?.toIntOrNull()
+        val codecId = obj["codec"]?.toString()?.takeIf { it.isNotBlank() }
+        mirror.updateConfig(
+            resolutionId = resId,
+            fps = fps,
+            quality = quality,
+            bitrateMbps = bitrateMbps,
+            codecId = codecId
+        )
         lastActivityMs.set(System.currentTimeMillis())
         sendJson(output, 200, "OK", mirror.toStatsMap())
+    }
+
+    private fun handleScreenH264Stream(socket: Socket, output: OutputStream, clientIp: String) {
+        val mirror = screenMirror
+        if (mirror == null || !mirror.isSharing) {
+            sendJson(output, 503, "Service Unavailable", mapOf("error" to "手机尚未开启实时屏幕共享"))
+            return
+        }
+        if (mirror.stats.value.codecMode != ScreenStreamCodecMode.H264) {
+            sendJson(output, 409, "Conflict", mapOf("error" to "当前处于 MJPEG 模式"))
+            return
+        }
+
+        mirror.requestKeyFrame()
+        val initHdr = mirror.waitForH264InitHeader(timeoutMs = 2500L)
+        if (initHdr == null) {
+            sendJson(output, 503, "Service Unavailable", mapOf("error" to "H.264 硬件编码器初始化中，请稍候重试"))
+            return
+        }
+
+        runCatching {
+            socket.tcpNoDelay = true
+            socket.sendBufferSize = 256 * 1024
+            socket.soTimeout = 0
+        }
+
+        val httpHdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: video/mp4\r\n")
+            append("Transfer-Encoding: chunked\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            append("X-Folio-Codec: ").append(initHdr.codecString).append("\r\n")
+            append("X-Folio-Generation: ").append(initHdr.generation).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.ISO_8859_1)
+
+        fun writeChunk(bytes: ByteArray) {
+            if (bytes.isEmpty()) return
+            val prefix = (Integer.toHexString(bytes.size) + "\r\n").toByteArray(StandardCharsets.ISO_8859_1)
+            output.write(prefix)
+            output.write(bytes)
+            output.write("\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+            output.flush()
+            val totalWritten = (prefix.size + bytes.size + 2).toLong()
+            mirror.recordSentBytes(totalWritten)
+            addSentBytes(totalWritten)
+            lastActivityMs.set(System.currentTimeMillis())
+        }
+
+        val targetGen = initHdr.generation
+        mirror.onViewerConnected()
+        beginTransfer()
+        addLog(LanTransferDirection.ACTION, "开始查看实时屏幕", "H.264 硬件极速流 (${initHdr.width}×${initHdr.height})", clientIp)
+
+        try {
+            output.write(httpHdr)
+            writeChunk(initHdr.initSegmentBytes)
+
+            // Trigger immediate IDR keyframe so viewer decodes on the very first fragment (< 40ms!)
+            mirror.requestKeyFrame()
+            var lastSeq = -1L
+            var fragSeq = 1
+            var baseDecodeTime90k = 0L
+            var prevPtsUs = -1L
+            var needKeyFrame = true
+            val defaultDur90k = (StreamingFmp4Muxer.TIMESCALE / mirror.stats.value.targetFps.coerceIn(10, 60)).coerceAtLeast(1500)
+
+            while (running.get() && mirror.isSharing && mirror.stats.value.codecMode == ScreenStreamCodecMode.H264) {
+                val chunk = mirror.waitForNextH264Chunk(
+                    expectedGeneration = targetGen,
+                    lastSeq = lastSeq,
+                    requireKeyFrame = needKeyFrame,
+                    timeoutMs = 1500L
+                )
+                if (chunk == null) {
+                    if (mirror.stats.value.streamGeneration != targetGen) break
+                    if (needKeyFrame) mirror.requestKeyFrame()
+                    continue
+                }
+                needKeyFrame = false
+                lastSeq = chunk.seq
+
+                val dur90k = if (prevPtsUs >= 0L && chunk.ptsUs > prevPtsUs) {
+                    (((chunk.ptsUs - prevPtsUs) * StreamingFmp4Muxer.TIMESCALE) / 1_000_000L)
+                        .toInt()
+                        .coerceIn(750, 18_000)
+                } else {
+                    defaultDur90k
+                }
+                prevPtsUs = chunk.ptsUs
+
+                val frag = StreamingFmp4Muxer.buildFrameFragment(
+                    sequenceNumber = fragSeq++,
+                    baseDecodeTime90k = baseDecodeTime90k,
+                    duration90k = dur90k,
+                    avccPayload = chunk.avccPayload,
+                    isKeyFrame = chunk.isKeyFrame
+                )
+                baseDecodeTime90k += dur90k
+                writeChunk(frag)
+            }
+            output.write("0\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+            output.flush()
+        } catch (_: Exception) {
+            // Viewer closed or disconnected cleanly
+        } finally {
+            endTransfer()
+            mirror.onViewerDisconnected()
+        }
     }
 
     private fun handleScreenSnapshot(output: OutputStream) {

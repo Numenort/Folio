@@ -1279,8 +1279,14 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         emitToast("已停止实时屏幕共享")
     }
 
-    fun updateScreenMirrorConfig(resolutionId: String? = null, fps: Int? = null, quality: Int? = null) {
-        lanController.updateScreenMirrorConfig(resolutionId, fps, quality)
+    fun updateScreenMirrorConfig(
+        resolutionId: String? = null,
+        fps: Int? = null,
+        quality: Int? = null,
+        bitrateMbps: Int? = null,
+        codecId: String? = null
+    ) {
+        lanController.updateScreenMirrorConfig(resolutionId, fps, quality, bitrateMbps, codecId)
     }
 
     // --- Dual-Pane Folder Diff & Incremental Sync + Line-Level Text Diff ---

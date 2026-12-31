@@ -496,11 +496,12 @@
     display: flex; align-items: center; justify-content: center;
     background: radial-gradient(circle at center, #141c2b 0%, #070a10 100%);
   }
-  .screen-stage img {
+  .screen-stage img, .screen-stage video {
     max-width: 100%; max-height: 100%; object-fit: contain;
     box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65); border-radius: 10px;
     transition: transform .18s ease;
     user-select: none; -webkit-user-drag: none;
+    background: #000;
   }
   .screen-hud {
     position: absolute; top: 14px; left: 14px; z-index: 5;
@@ -750,21 +751,31 @@
       <div class="screen-hdr">
         <span class="live-dot" id="smModalDot"></span>
         <strong style="font-size:14px;margin-right:4px;">手机实时屏幕</strong>
+        <select class="select-pill" id="smCodecSelect" title="视频编码传输模式">
+          <option value="h264" selected>编码：H.264 极速</option>
+          <option value="mjpeg">编码：MJPEG 兼容</option>
+        </select>
         <select class="select-pill" id="smResSelect" title="分辨率">
           <option value="native">分辨率：原画</option>
-          <option value="1080p">分辨率：1080p 高清</option>
-          <option value="720p" selected>分辨率：720p 流畅</option>
+          <option value="1080p" selected>分辨率：1080p 高清</option>
+          <option value="720p">分辨率：720p 流畅</option>
           <option value="540p">分辨率：540p 极速</option>
         </select>
         <select class="select-pill" id="smFpsSelect" title="目标帧数">
-          <option value="60">帧率：60 FPS</option>
-          <option value="30" selected>帧率：30 FPS</option>
+          <option value="60" selected>帧率：60 FPS</option>
+          <option value="30">帧率：30 FPS</option>
           <option value="15">帧率：15 FPS</option>
         </select>
-        <select class="select-pill" id="smQualSelect" title="画面清晰度">
+        <select class="select-pill" id="smBitrateSelect" title="H.264 硬件编码码率">
+          <option value="2">码率：2M 省流</option>
+          <option value="4" selected>码率：4M 均衡</option>
+          <option value="8">码率：8M 高清</option>
+          <option value="14">码率：14M 超清</option>
+        </select>
+        <select class="select-pill" id="smQualSelect" title="MJPEG 画面清晰度" style="display:none;">
           <option value="95">画质：超清 95%</option>
-          <option value="88" selected>画质：高清 88%</option>
-          <option value="78">画质：均衡 78%</option>
+          <option value="88">画质：高清 88%</option>
+          <option value="78" selected>画质：均衡 78%</option>
           <option value="65">画质：极速 65%</option>
         </select>
         <div class="spacer"></div>
@@ -778,23 +789,26 @@
       <div class="screen-stage" id="screenStage">
         <div class="screen-hud" id="screenHud">
           <span class="k">状态</span><span class="v ok" id="hudStatus">连接中</span>
+          <span class="k">编码模式</span><span class="v ok" id="hudCodec">H.264 硬件</span>
           <span class="k">分辨率</span><span class="v" id="hudRes">—</span>
           <span class="k">实测帧率</span><span class="v ok" id="hudFps">—</span>
           <span class="k">传输速度</span><span class="v" id="hudSpeed">—</span>
-          <span class="k">单帧/编码</span><span class="v" id="hudFrame">—</span>
+          <span class="k">平均包体积</span><span class="v" id="hudFrame">—</span>
+          <span class="k">缓冲延迟</span><span class="v ok" id="hudLag">—</span>
           <span class="k">累计流量</span><span class="v" id="hudTotal">—</span>
         </div>
         <div class="screen-wait" id="screenWaitBox">
           <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
           <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
           <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
-            请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后此处将自动开始高清实时投屏。
+            请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后将以 <b>H.264 硬件零拷贝 60 FPS</b> 自动投屏。
           </div>
         </div>
+        <video id="screenStreamVideo" autoplay muted playsinline disablePictureInPicture style="display:none;"></video>
         <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
       </div>
       <div class="screen-footer">
-        <span id="smFooterLeft">支持实时热切换分辨率 / 帧率 / 画质，无需重新授权</span>
+        <span id="smFooterLeft">默认 H.264 硬件编码 + fMP4 低延迟直推（相比 MJPEG 节省约 90% 流量，60 FPS 丝滑流畅）</span>
         <span id="smFooterRight">观看连接数：0</span>
       </div>
     </div>
@@ -2234,45 +2248,279 @@
   });
   window.addEventListener('mouseup', () => { lbDrag.active = false; });
 
-  // --- Live Phone Screen Mirror Theater ---
+  // --- Live Phone Screen Mirror Theater (Zero-Copy Hardware H.264 fMP4 MSE + MJPEG Fallback) ---
+  const MediaSourceCtor = window.ManagedMediaSource || window.MediaSource || null;
   const sm = {
     open: false,
     paused: false,
     streaming: false,
+    activeCodec: 'h264',
+    h264CodecHint: 'avc1.42E028',
+    streamGeneration: -1,
+    lastIsSharing: false,
     hudVisible: true,
     rotationDeg: 0,
-    pollTimer: null
+    pollTimer: null,
+    reconnectTimer: null,
+    sessionId: 0,
+    abortCtrl: null,
+    mediaSource: null,
+    objectUrl: null,
+    lastLagMs: -1,
+    mseFallbackDone: false
   };
+
+  function pickSupportedH264Mime(preferredCodec) {
+    if (!MediaSourceCtor || typeof MediaSourceCtor.isTypeSupported !== 'function') return null;
+    const candidates = [];
+    if (preferredCodec) candidates.push(`video/mp4; codecs="${preferredCodec}"`);
+    candidates.push(
+      'video/mp4; codecs="avc1.42E028"',
+      'video/mp4; codecs="avc1.640028"',
+      'video/mp4; codecs="avc1.4D4028"',
+      'video/mp4; codecs="avc1.42E01E"'
+    );
+    for (const mime of candidates) {
+      try {
+        if (MediaSourceCtor.isTypeSupported(mime)) return mime;
+      } catch {}
+    }
+    return null;
+  }
 
   function fmtThroughput(bytesPerSec) {
     if (!bytesPerSec || bytesPerSec <= 0) return '0 KB/s (0 Mbps)';
-    const mbps = (bytesPerSec * 8 / 1000000).toFixed(1);
+    const mbps = (bytesPerSec * 8 / 1000000).toFixed(2);
     if (bytesPerSec >= 1048576) return `${(bytesPerSec / 1048576).toFixed(2)} MB/s (${mbps} Mbps)`;
     return `${(bytesPerSec / 1024).toFixed(0)} KB/s (${mbps} Mbps)`;
   }
 
-  function applyScreenRotation() {
-    const img = $('screenStreamImg');
-    if (sm.rotationDeg === 0) {
-      img.style.transform = '';
-    } else {
-      img.style.transform = `rotate(${sm.rotationDeg}deg)`;
-    }
+  function syncCodecControlVisibility(codec) {
+    const isH264 = codec !== 'mjpeg';
+    $('smBitrateSelect').style.display = isH264 ? '' : 'none';
+    $('smQualSelect').style.display = isH264 ? 'none' : '';
   }
 
-  function startScreenStreamImg() {
-    if (sm.paused) return;
+  function applyScreenRotation() {
+    const t = sm.rotationDeg === 0 ? '' : `rotate(${sm.rotationDeg}deg)`;
+    $('screenStreamImg').style.transform = t;
+    $('screenStreamVideo').style.transform = t;
+  }
+
+  function stopActiveScreenStream() {
+    sm.sessionId++;
+    sm.streaming = false;
+    sm.lastLagMs = -1;
+    if (sm.reconnectTimer) {
+      clearTimeout(sm.reconnectTimer);
+      sm.reconnectTimer = null;
+    }
+    if (sm.abortCtrl) {
+      try { sm.abortCtrl.abort(); } catch {}
+      sm.abortCtrl = null;
+    }
+    const video = $('screenStreamVideo');
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {}
+    if (sm.objectUrl) {
+      try { URL.revokeObjectURL(sm.objectUrl); } catch {}
+      sm.objectUrl = null;
+    }
+    sm.mediaSource = null;
     const img = $('screenStreamImg');
+    img.src = '';
+  }
+
+  function scheduleH264Reconnect(delayMs = 200) {
+    if (sm.reconnectTimer) clearTimeout(sm.reconnectTimer);
+    sm.reconnectTimer = setTimeout(() => {
+      sm.reconnectTimer = null;
+      if (sm.open && !sm.paused && sm.lastIsSharing && sm.activeCodec === 'h264') {
+        startActiveScreenStream('h264', sm.h264CodecHint);
+      }
+    }, delayMs);
+  }
+
+  function startMjpegStream() {
+    stopActiveScreenStream();
+    if (sm.paused) return;
+    sm.activeCodec = 'mjpeg';
     $('screenWaitBox').style.display = 'none';
+    $('screenStreamVideo').style.display = 'none';
+    const img = $('screenStreamImg');
     img.style.display = 'block';
     img.src = '/api/screen/stream?t=' + Date.now();
     sm.streaming = true;
+    applyScreenRotation();
   }
 
-  function stopScreenStreamImg() {
-    const img = $('screenStreamImg');
-    img.src = '';
-    sm.streaming = false;
+  function startH264MseStream(codecHint) {
+    stopActiveScreenStream();
+    if (sm.paused) return;
+
+    const initialMime = pickSupportedH264Mime(codecHint);
+    if (!initialMime) {
+      if (!sm.mseFallbackDone) {
+        sm.mseFallbackDone = true;
+        toast('当前浏览器不支持 MSE H.264，已自动切换 MJPEG 兼容模式');
+        $('smCodecSelect').value = 'mjpeg';
+        syncCodecControlVisibility('mjpeg');
+        pushScreenConfig();
+      }
+      startMjpegStream();
+      return;
+    }
+
+    const sid = ++sm.sessionId;
+    const ac = new AbortController();
+    sm.abortCtrl = ac;
+    sm.activeCodec = 'h264';
+    sm.streaming = true;
+
+    const video = $('screenStreamVideo');
+    $('screenWaitBox').style.display = 'none';
+    $('screenStreamImg').style.display = 'none';
+    video.style.display = 'block';
+    video.muted = true;
+    video.playsInline = true;
+    video.disableRemotePlayback = true;
+    applyScreenRotation();
+
+    const ms = new MediaSourceCtor();
+    sm.mediaSource = ms;
+    const url = URL.createObjectURL(ms);
+    sm.objectUrl = url;
+    video.src = url;
+
+    ms.addEventListener('sourceopen', async () => {
+      if (sid !== sm.sessionId) return;
+      try {
+        const resp = await fetch('/api/screen/h264?t=' + Date.now(), {
+          signal: ac.signal,
+          cache: 'no-store'
+        });
+        if (sid !== sm.sessionId) return;
+        if (!resp.ok || !resp.body) {
+          if (resp.status === 409) {
+            pollScreenStats();
+            return;
+          }
+          scheduleH264Reconnect(350);
+          return;
+        }
+
+        const headerCodec = resp.headers.get('X-Folio-Codec') || codecHint;
+        const genHeader = parseInt(resp.headers.get('X-Folio-Generation') || '-1', 10);
+        if (genHeader >= 0) sm.streamGeneration = genHeader;
+        const mime = pickSupportedH264Mime(headerCodec) || initialMime;
+        if (ms.readyState !== 'open') return;
+
+        const sb = ms.addSourceBuffer(mime);
+        try { sb.mode = 'segments'; } catch {}
+
+        const queue = [];
+        let queuedBytes = 0;
+        let lastTrimAt = performance.now();
+
+        const chaseLiveEdge = () => {
+          if (sid !== sm.sessionId || !video.buffered.length) return;
+          const end = video.buffered.end(video.buffered.length - 1);
+          if (video.paused && !sm.paused) {
+            video.play().catch(() => {});
+          }
+          const lag = end - video.currentTime;
+          sm.lastLagMs = Math.max(0, Math.round(lag * 1000));
+          if (lag > 0.26 || lag < -0.15) {
+            try { video.currentTime = Math.max(0, end - 0.035); } catch {}
+            video.playbackRate = 1.0;
+          } else if (lag > 0.11) {
+            video.playbackRate = 1.08;
+          } else {
+            video.playbackRate = 1.0;
+          }
+        };
+
+        const pump = () => {
+          if (sid !== sm.sessionId || ms.readyState !== 'open' || sb.updating) return;
+          const now = performance.now();
+          if (video.buffered.length && now - lastTrimAt > 5000) {
+            const start = video.buffered.start(0);
+            const end = video.buffered.end(video.buffered.length - 1);
+            if (end - start > 8 && end - video.currentTime < 3.5) {
+              lastTrimAt = now;
+              try {
+                sb.remove(0, Math.max(0, end - 2.5));
+                return;
+              } catch {}
+            }
+          }
+          if (!queue.length) return;
+          let payload;
+          if (queue.length === 1) {
+            payload = queue.shift();
+          } else {
+            payload = new Uint8Array(queuedBytes);
+            let off = 0;
+            for (const c of queue) {
+              payload.set(c, off);
+              off += c.byteLength;
+            }
+            queue.length = 0;
+          }
+          queuedBytes = 0;
+          try {
+            sb.appendBuffer(payload);
+          } catch (err) {
+            if (err && err.name === 'QuotaExceededError' && video.buffered.length) {
+              try {
+                const end = video.buffered.end(video.buffered.length - 1);
+                sb.remove(0, Math.max(0, end - 1.0));
+              } catch {}
+            } else {
+              scheduleH264Reconnect(250);
+            }
+          }
+        };
+
+        sb.addEventListener('updateend', () => {
+          chaseLiveEdge();
+          pump();
+        });
+
+        const reader = resp.body.getReader();
+        while (sid === sm.sessionId) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) {
+            // Prevent runaway queue if tab was backgrounded
+            if (queuedBytes > 4 * 1024 * 1024) {
+              scheduleH264Reconnect(120);
+              return;
+            }
+            queue.push(value);
+            queuedBytes += value.byteLength;
+            pump();
+          }
+        }
+
+        // Stream closed cleanly (e.g. phone rotated or resolution switched) -> seamless instant reconnect!
+        if (sid === sm.sessionId && sm.open && !sm.paused && sm.lastIsSharing) {
+          scheduleH264Reconnect(160);
+        }
+      } catch (err) {
+        if (sid === sm.sessionId && (!err || err.name !== 'AbortError') && sm.open && !sm.paused && sm.lastIsSharing) {
+          scheduleH264Reconnect(350);
+        }
+      }
+    }, { once: true });
+  }
+
+  function startActiveScreenStream(codec, codecHint) {
+    if (codec === 'mjpeg') startMjpegStream();
+    else startH264MseStream(codecHint);
   }
 
   async function pollScreenStats() {
@@ -2281,16 +2529,28 @@
       if (!res.ok) return;
       const d = await res.json();
       const on = !!d.isSharing;
+      sm.lastIsSharing = on;
       $('screenLiveDot').classList.toggle('on', on);
       $('smModalDot').classList.toggle('on', on);
 
       if (!sm.open) return;
+
+      const serverCodec = d.codec || 'h264';
+      if (d.h264Codec) sm.h264CodecHint = d.h264Codec;
+
+      if ($('smCodecSelect').value !== serverCodec && document.activeElement !== $('smCodecSelect')) {
+        $('smCodecSelect').value = serverCodec;
+      }
+      syncCodecControlVisibility(serverCodec);
 
       if (d.resolution && $('smResSelect').value !== d.resolution && document.activeElement !== $('smResSelect')) {
         $('smResSelect').value = d.resolution;
       }
       if (d.targetFps && String(d.targetFps) !== $('smFpsSelect').value && document.activeElement !== $('smFpsSelect')) {
         $('smFpsSelect').value = String(d.targetFps);
+      }
+      if (d.bitrateMbps && String(d.bitrateMbps) !== $('smBitrateSelect').value && document.activeElement !== $('smBitrateSelect')) {
+        $('smBitrateSelect').value = String(d.bitrateMbps);
       }
       if (d.quality && String(d.quality) !== $('smQualSelect').value && document.activeElement !== $('smQualSelect')) {
         $('smQualSelect').value = String(d.quality);
@@ -2299,14 +2559,28 @@
       if (on) {
         $('hudStatus').textContent = sm.paused ? '已暂停' : '实时投屏中';
         $('hudStatus').className = sm.paused ? 'v' : 'v ok';
+        $('hudCodec').textContent = serverCodec === 'h264'
+          ? `H.264 硬件 · ${d.bitrateMbps || 4}M`
+          : `MJPEG · ${d.quality || 78}%`;
         $('hudRes').textContent = (d.width && d.height) ? `${d.width} × ${d.height}` : '—';
-        $('hudFps').textContent = `${Number(d.actualFps || 0).toFixed(1)} / ${d.targetFps || 30} FPS`;
+        $('hudFps').textContent = `${Number(d.actualFps || 0).toFixed(1)} / ${d.targetFps || 60} FPS`;
         $('hudSpeed').textContent = fmtThroughput(d.bitrateBps || 0);
         $('hudFrame').textContent = `${fmtSize(d.lastFrameBytes || 0)} · ${d.lastEncodeMs || 0} ms`;
+        $('hudLag').textContent = serverCodec === 'h264'
+          ? (sm.lastLagMs >= 0 ? `${sm.lastLagMs} ms` : '同步中')
+          : '直连';
         $('hudTotal').textContent = fmtSize(d.totalBytesSent || 0);
-        $('smFooterRight').textContent = `观看连接数：${d.viewerCount || 0} · 画质 ${d.quality || 85}%`;
-        if (!sm.streaming && !sm.paused) {
-          startScreenStreamImg();
+        $('smFooterRight').textContent = serverCodec === 'h264'
+          ? `观看连接数：${d.viewerCount || 0} · H.264 上限 ${d.bitrateMbps || 4} Mbps`
+          : `观看连接数：${d.viewerCount || 0} · MJPEG 画质 ${d.quality || 78}%`;
+
+        const codecChanged = sm.streaming && sm.activeCodec !== serverCodec;
+        const genChanged = sm.streaming && serverCodec === 'h264' &&
+          typeof d.generation === 'number' && sm.streamGeneration >= 0 && d.generation !== sm.streamGeneration;
+
+        if ((!sm.streaming || codecChanged || genChanged) && !sm.paused) {
+          if (typeof d.generation === 'number') sm.streamGeneration = d.generation;
+          startActiveScreenStream(serverCodec, d.h264Codec);
         }
       } else {
         $('hudStatus').textContent = '等待手机开启';
@@ -2315,8 +2589,10 @@
         $('hudFps').textContent = '0 FPS';
         $('hudSpeed').textContent = '0 KB/s';
         $('hudFrame').textContent = '—';
+        $('hudLag').textContent = '—';
         $('smFooterRight').textContent = '观看连接数：0';
-        if (sm.streaming) stopScreenStreamImg();
+        if (sm.streaming) stopActiveScreenStream();
+        $('screenStreamVideo').style.display = 'none';
         $('screenStreamImg').style.display = 'none';
         $('screenWaitBox').style.display = 'flex';
       }
@@ -2324,10 +2600,14 @@
   }
 
   async function pushScreenConfig() {
+    const codec = $('smCodecSelect').value || 'h264';
+    syncCodecControlVisibility(codec);
     const payload = {
+      codec,
       resolution: $('smResSelect').value,
-      fps: parseInt($('smFpsSelect').value, 10) || 30,
-      quality: parseInt($('smQualSelect').value, 10) || 88
+      fps: parseInt($('smFpsSelect').value, 10) || 60,
+      bitrateMbps: parseInt($('smBitrateSelect').value, 10) || 4,
+      quality: parseInt($('smQualSelect').value, 10) || 78
     };
     try {
       const res = await fetch('/api/screen/config', {
@@ -2336,8 +2616,11 @@
         body: JSON.stringify(payload)
       });
       if (res.ok) {
-        toast(`已切换：${payload.resolution.toUpperCase()} · ${payload.fps} FPS · 画质 ${payload.quality}%`);
-        pollScreenStats();
+        const modeDesc = codec === 'h264'
+          ? `H.264 · ${payload.resolution.toUpperCase()} · ${payload.fps} FPS · ${payload.bitrateMbps} Mbps`
+          : `MJPEG · ${payload.resolution.toUpperCase()} · ${payload.fps} FPS · 画质 ${payload.quality}%`;
+        toast(`已切换：${modeDesc}`);
+        setTimeout(pollScreenStats, 120);
       }
     } catch {}
   }
@@ -2345,6 +2628,7 @@
   function openScreenMirrorModal() {
     sm.open = true;
     sm.paused = false;
+    sm.streamGeneration = -1;
     $('btnSmPause').textContent = '暂停';
     $('screenMirrorModal').classList.add('show');
     pollScreenStats();
@@ -2354,7 +2638,7 @@
 
   function closeScreenMirrorModal() {
     sm.open = false;
-    stopScreenStreamImg();
+    stopActiveScreenStream();
     $('screenMirrorModal').classList.remove('show');
     if (sm.pollTimer) { clearInterval(sm.pollTimer); sm.pollTimer = null; }
     if (document.fullscreenElement) {
@@ -2367,8 +2651,10 @@
   $('screenMirrorModal').addEventListener('click', e => {
     if (e.target === $('screenMirrorModal')) closeScreenMirrorModal();
   });
+  $('smCodecSelect').onchange = pushScreenConfig;
   $('smResSelect').onchange = pushScreenConfig;
   $('smFpsSelect').onchange = pushScreenConfig;
+  $('smBitrateSelect').onchange = pushScreenConfig;
   $('smQualSelect').onchange = pushScreenConfig;
   $('btnSmHud').onclick = () => {
     sm.hudVisible = !sm.hudVisible;
@@ -2381,11 +2667,33 @@
   $('btnSmPause').onclick = () => {
     sm.paused = !sm.paused;
     $('btnSmPause').textContent = sm.paused ? '恢复' : '暂停';
-    if (sm.paused) stopScreenStreamImg();
-    else startScreenStreamImg();
+    if (sm.paused) stopActiveScreenStream();
+    else startActiveScreenStream(sm.activeCodec, sm.h264CodecHint);
     pollScreenStats();
   };
   $('btnSmSnapshot').onclick = () => {
+    const video = $('screenStreamVideo');
+    if (sm.activeCodec === 'h264' && video.videoWidth > 0 && video.videoHeight > 0) {
+      try {
+        const c = document.createElement('canvas');
+        c.width = video.videoWidth;
+        c.height = video.videoHeight;
+        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        c.toBlob(blob => {
+          if (!blob) return;
+          const u = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = u;
+          a.download = `Folio_Screen_${Date.now()}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(u), 2000);
+          toast(`已保存原画无损截屏 (${c.width}×${c.height} PNG)`);
+        }, 'image/png');
+        return;
+      } catch {}
+    }
     const a = document.createElement('a');
     a.href = '/api/screen/snapshot?t=' + Date.now();
     a.download = `Folio_Screen_${Date.now()}.jpg`;

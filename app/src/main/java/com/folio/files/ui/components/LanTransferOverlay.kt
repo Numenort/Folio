@@ -74,6 +74,7 @@ import com.folio.files.lan.LanTransferDirection
 import com.folio.files.lan.QrCodeGenerator
 import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.lan.ScreenResolutionPreset
+import com.folio.files.lan.ScreenStreamCodecMode
 import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.util.FileFormatters
 
@@ -105,7 +106,7 @@ fun LanTransferOverlay(
     onSendClipboard: (String) -> Unit,
     onRequestStartScreenMirror: () -> Unit = {},
     onStopScreenMirror: () -> Unit = {},
-    onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?) -> Unit = { _, _, _ -> },
+    onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?, bitrateMbps: Int?, codecId: String?) -> Unit = { _, _, _, _, _ -> },
     onCopiedToast: (String) -> Unit
 ) {
     if (!visible) return
@@ -483,9 +484,10 @@ fun LanTransferOverlay(
                                     } else {
                                         "${bps / 1024} KB/s"
                                     }
-                                    "${screenMirrorStats.width}×${screenMirrorStats.height} · ${"%.1f".format(screenMirrorStats.actualFps)} FPS · $speed · ${screenMirrorStats.viewerCount} 人观看"
+                                    val codecTag = if (screenMirrorStats.codecMode == ScreenStreamCodecMode.H264) "H.264" else "MJPEG"
+                                    "$codecTag · ${screenMirrorStats.width}×${screenMirrorStats.height} · ${"%.1f".format(screenMirrorStats.actualFps)} FPS · $speed · ${screenMirrorStats.viewerCount} 人观看"
                                 } else {
-                                    "开启后在电脑浏览器点「实时屏幕」，支持高清晰度、切分辨率/帧数与速度监控"
+                                    "默认硬件 H.264 零拷贝编码（60 FPS / 省流 90%），电脑端可实时切分辨率与码率"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (screenMirrorStats.isSharing) palette.success else palette.textMuted
@@ -493,7 +495,33 @@ fun LanTransferOverlay(
                         }
                     }
 
-                    // Quick resolution & FPS chips right on phone too
+                    // Codec Mode Switcher (H.264 Hardware vs MJPEG Compat)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ScreenStreamCodecMode.entries.forEach { mode ->
+                            val selected = screenMirrorStats.codecMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
+                                    .clickable { onUpdateScreenMirrorConfig(null, null, null, null, mode.id) }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (mode == ScreenStreamCodecMode.H264) "H.264 极速省流" else "MJPEG 兼容",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    // Quick resolution chips
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -505,7 +533,7 @@ fun LanTransferOverlay(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
-                                    .clickable { onUpdateScreenMirrorConfig(preset.id, null, null) }
+                                    .clickable { onUpdateScreenMirrorConfig(preset.id, null, null, null, null) }
                                     .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -518,18 +546,20 @@ fun LanTransferOverlay(
                             }
                         }
                     }
+
+                    // Quick FPS & Bitrate chips
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(15, 30, 60).forEach { fps ->
+                        listOf(60, 30, 15).forEach { fps ->
                             val selected = screenMirrorStats.targetFps == fps
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
-                                    .clickable { onUpdateScreenMirrorConfig(null, fps, null) }
+                                    .clickable { onUpdateScreenMirrorConfig(null, fps, null, null, null) }
                                     .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -539,6 +569,33 @@ fun LanTransferOverlay(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (selected) palette.accent else palette.textSecondary
                                 )
+                            }
+                        }
+                    }
+
+                    if (screenMirrorStats.codecMode == ScreenStreamCodecMode.H264) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(2 to "2M 省流", 4 to "4M 均衡", 8 to "8M 高清", 14 to "14M 超清").forEach { (mbps, label) ->
+                                val selected = screenMirrorStats.bitrateLimitMbps == mbps
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
+                                        .clickable { onUpdateScreenMirrorConfig(null, null, null, mbps, null) }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) palette.accent else palette.textSecondary
+                                    )
+                                }
                             }
                         }
                     }

@@ -246,8 +246,14 @@ class LanTransferController(
         ScreenCaptureService.stopProjection(context)
     }
 
-    fun updateScreenMirrorConfig(resolutionId: String? = null, fps: Int? = null, quality: Int? = null) {
-        screenMirror.updateConfig(resolutionId, fps, quality)
+    fun updateScreenMirrorConfig(
+        resolutionId: String? = null,
+        fps: Int? = null,
+        quality: Int? = null,
+        bitrateMbps: Int? = null,
+        codecId: String? = null
+    ) {
+        screenMirror.updateConfig(resolutionId, fps, quality, bitrateMbps, codecId)
     }
 
     fun startServer(

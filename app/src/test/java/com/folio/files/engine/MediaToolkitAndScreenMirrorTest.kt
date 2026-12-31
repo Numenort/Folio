@@ -3,6 +3,7 @@ package com.folio.files.engine
 import com.folio.files.lan.LanScreenMirrorEngine
 import com.folio.files.lan.LanWebServer
 import com.folio.files.lan.ScreenResolutionPreset
+import com.folio.files.lan.ScreenStreamCodecMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,22 +41,23 @@ class MediaToolkitAndScreenMirrorTest {
     }
 
     @Test
-    fun screenMirrorDimensionsScaleCleanlyToEvenPixelsWithoutUpscaling() {
-        // Honor Magic5 Pro portrait: 1312 x 2848
+    fun screenMirrorDimensionsScaleCleanlyToMacroblock16WithoutUpscaling() {
+        // Honor Magic5 Pro portrait: 1312 x 2848 (already aligned to 16)
         assertEquals(1312 to 2848, LanScreenMirrorEngine.computeCaptureDimensions(1312, 2848, ScreenResolutionPreset.NATIVE))
         val (w1080, h1080) = LanScreenMirrorEngine.computeCaptureDimensions(1312, 2848, ScreenResolutionPreset.P1080)
-        assertEquals(1080, w1080)
-        assertEquals(0, h1080 % 2)
-        assertTrue(h1080 in 2340..2350)
+        assertEquals(1088, w1080)
+        assertEquals(0, w1080 % 16)
+        assertEquals(0, h1080 % 16)
+        assertTrue(h1080 in 2336..2368)
 
         val (w720, h720) = LanScreenMirrorEngine.computeCaptureDimensions(1312, 2848, ScreenResolutionPreset.P720)
         assertEquals(720, w720)
-        assertEquals(0, h720 % 2)
+        assertEquals(0, h720 % 16)
 
         // Landscape orientation: 2848 x 1312 -> short edge is height!
         val (lw720, lh720) = LanScreenMirrorEngine.computeCaptureDimensions(2848, 1312, ScreenResolutionPreset.P720)
         assertEquals(720, lh720)
-        assertEquals(0, lw720 % 2)
+        assertEquals(0, lw720 % 16)
         assertTrue(lw720 > lh720)
 
         // Small screen must never upscale
@@ -83,30 +85,58 @@ class MediaToolkitAndScreenMirrorTest {
         try {
             val base = "http://127.0.0.1:${started.port}"
 
-            // GET /api/screen/stats
+            // GET /api/screen/stats -> defaults to Hardware H.264 @ 1080p / 60 FPS / 4 Mbps
             val statsConn = (URL("$base/api/screen/stats").openConnection() as HttpURLConnection)
             assertEquals(200, statsConn.responseCode)
             val statsBody = statsConn.inputStream.bufferedReader().readText()
             assertTrue(statsBody.contains("\"isSharing\":false"))
-            assertTrue(statsBody.contains("\"resolution\":\"720p\""))
+            assertTrue(statsBody.contains("\"codec\":\"h264\""))
+            assertTrue(statsBody.contains("\"resolution\":\"1080p\""))
+            assertTrue(statsBody.contains("\"targetFps\":60"))
+            assertTrue(statsBody.contains("\"bitrateMbps\":4"))
 
-            // POST /api/screen/config
+            // GET /api/screen/h264 while not sharing returns 503 cleanly
+            val h264Conn = (URL("$base/api/screen/h264").openConnection() as HttpURLConnection)
+            assertEquals(503, h264Conn.responseCode)
+
+            // POST /api/screen/config -> switch codec, bitrate, resolution, fps & quality
             val cfgConn = (URL("$base/api/screen/config").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
             cfgConn.outputStream.use {
-                it.write("""{"resolution":"1080p","fps":60,"quality":95}""".toByteArray(StandardCharsets.UTF_8))
+                it.write(
+                    """{"codec":"mjpeg","resolution":"720p","fps":30,"bitrateMbps":8,"quality":90}"""
+                        .toByteArray(StandardCharsets.UTF_8)
+                )
             }
             assertEquals(200, cfgConn.responseCode)
             val cfgBody = cfgConn.inputStream.bufferedReader().readText()
-            assertTrue(cfgBody.contains("\"resolution\":\"1080p\""))
-            assertTrue(cfgBody.contains("\"targetFps\":60"))
-            assertTrue(cfgBody.contains("\"quality\":95"))
-            assertEquals(ScreenResolutionPreset.P1080, mirror.stats.value.resolutionPreset)
+            assertTrue(cfgBody.contains("\"codec\":\"mjpeg\""))
+            assertTrue(cfgBody.contains("\"resolution\":\"720p\""))
+            assertTrue(cfgBody.contains("\"targetFps\":30"))
+            assertTrue(cfgBody.contains("\"bitrateMbps\":8"))
+            assertTrue(cfgBody.contains("\"quality\":90"))
+            assertEquals(ScreenStreamCodecMode.MJPEG, mirror.stats.value.codecMode)
+            assertEquals(ScreenResolutionPreset.P720, mirror.stats.value.resolutionPreset)
+            assertEquals(30, mirror.stats.value.targetFps)
+            assertEquals(8, mirror.stats.value.bitrateLimitMbps)
+            assertEquals(90, mirror.stats.value.jpegQuality)
+
+            // Switch back to H.264 14 Mbps
+            val cfg2 = (URL("$base/api/screen/config").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            cfg2.outputStream.use {
+                it.write("""{"codec":"h264","bitrateMbps":14,"fps":60}""".toByteArray(StandardCharsets.UTF_8))
+            }
+            assertEquals(200, cfg2.responseCode)
+            assertEquals(ScreenStreamCodecMode.H264, mirror.stats.value.codecMode)
+            assertEquals(14, mirror.stats.value.bitrateLimitMbps)
             assertEquals(60, mirror.stats.value.targetFps)
-            assertEquals(95, mirror.stats.value.jpegQuality)
         } finally {
             server.stop()
             mirror.stop()
