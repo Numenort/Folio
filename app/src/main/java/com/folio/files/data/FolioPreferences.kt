@@ -14,6 +14,12 @@ enum class AppThemeMode {
     OLED_BLACK
 }
 
+enum class MediaOpenBehavior {
+    ASK,
+    BUILT_IN,
+    EXTERNAL
+}
+
 class FolioPreferences(context: Context) {
 
     private val prefs = context.getSharedPreferences("folio_prefs", Context.MODE_PRIVATE)
@@ -83,6 +89,24 @@ class FolioPreferences(context: Context) {
         prefs.edit().putStringSet(KEY_FAVORITES, encoded).apply()
     }
 
+    fun loadLastSeenVersionCode(): Int {
+        return prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
+    }
+
+    fun saveLastSeenVersionCode(versionCode: Int) {
+        prefs.edit().putInt(KEY_LAST_SEEN_VERSION_CODE, versionCode).apply()
+    }
+
+    fun loadMediaOpenBehavior(): MediaOpenBehavior {
+        return runCatching {
+            MediaOpenBehavior.valueOf(prefs.getString(KEY_MEDIA_OPEN_BEHAVIOR, MediaOpenBehavior.ASK.name)!!)
+        }.getOrDefault(MediaOpenBehavior.ASK)
+    }
+
+    fun saveMediaOpenBehavior(behavior: MediaOpenBehavior) {
+        prefs.edit().putString(KEY_MEDIA_OPEN_BEHAVIOR, behavior.name).apply()
+    }
+
     companion object {
         private const val KEY_SORT_FIELD = "sort_field"
         private const val KEY_SORT_DIR = "sort_dir"
@@ -91,5 +115,7 @@ class FolioPreferences(context: Context) {
         private const val KEY_VIEW_DENSITY = "view_density"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_FAVORITES = "custom_favorites"
+        private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
+        private const val KEY_MEDIA_OPEN_BEHAVIOR = "media_open_behavior"
     }
 }

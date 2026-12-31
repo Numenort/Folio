@@ -129,6 +129,12 @@ fun QuickLookOverlay(
             onClose = onClose,
             onOpenExternally = { state.node?.let(onOpenExternally) }
         )
+        is PreviewModalState.Media -> MediaQuickLookPlayer(
+            state = state,
+            onClose = onClose,
+            onOpenExternally = onOpenExternally,
+            onShareNode = onShareNode
+        )
         is PreviewModalState.Text -> TextQuickLook(
             state = state,
             onClose = onClose,

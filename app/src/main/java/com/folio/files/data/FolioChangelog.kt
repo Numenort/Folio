@@ -1,0 +1,105 @@
+package com.folio.files.data
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class FolioReleaseNote(
+    val versionCode: Int,
+    val versionName: String,
+    val title: String,
+    val highlights: List<String>
+)
+
+/**
+ * Structured release changelog registry shown automatically after each app update,
+ * and re-openable anytime from the sidebar drawer.
+ */
+object FolioChangelog {
+
+    val allReleases: List<FolioReleaseNote> = listOf(
+        FolioReleaseNote(
+            versionCode = 14,
+            versionName = "1.7.1",
+            title = "内置音视频自动播放 & 版本更新日志",
+            highlights = listOf(
+                "点击 MP4 / MKV / MOV / WebM / MP3 / FLAC 等音视频文件时，弹出「立即播放（Folio 内置播放器）」或「选择其他应用打开」选择框（支持勾选记住偏好，侧边栏可随时改回「每次询问」）",
+                "内置硬件解码音视频播放器支持进度拖拽、双击左右快进退 10 秒、0.5×–2.0× 倍速播放、单曲循环、静音与一键横竖屏切换，Folio 也会出现在系统「打开方式」列表中，并支持保险箱内加密视频零残留播放",
+                "新增版本更新日志弹窗：今后每次安装新版本首次打开 App 会自动弹出功能更新摘要，跨版本升级也能一次看全，侧边栏底部可随时回看历史更新"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 13,
+            versionName = "1.7.0",
+            title = "局域网快传工作站 Pro",
+            highlights = listOf(
+                "内置轻量 WebDAV 服务（/dav）：支持 Mac 访达 (Cmd+K) 与 Windows 资源管理器直接把手机挂载为本地磁盘读写",
+                "新增一次性免密登录二维码与免密链接，支持已连接设备列表一键断开及无操作自动停服省电",
+                "电脑端网页支持 Cmd/Ctrl+V 粘贴截图秒传、图片灯箱左右翻页与滚轮缩放、音视频倍速快看与 EXIF/媒体信息抽屉",
+                "新增左侧快捷位置栏、跨目录全局搜索、拖拽移入文件夹/剪切复制、纯文本在线编辑保存、3 路并发上传与同名冲突策略"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 12,
+            versionName = "1.6.3",
+            title = "局域网网页视觉与缩略图升级",
+            highlights = listOf(
+                "电脑端网页新增醒目的金黄色文件夹与分类文件彩色矢量大图标，支持「列表 / 大图标网格」双视图切换",
+                "新增 /api/thumb 轻量缩略图接口，支持图片 EXIF 自动回正、HEIC 照片及视频首帧实景缩略图"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 11,
+            versionName = "1.6.2",
+            title = "隐私保险箱与空间圆环修复",
+            highlights = listOf(
+                "补齐 USE_BIOMETRIC 权限并对生物识别增加防崩溃兜底，修复部分机型点击隐私保险箱闪退的问题",
+                "修复「内部存储」空间占用圆环在 Android 13–15 上未计入 Android/data 与 Android/obb 的问题（v1.6.1）"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 9,
+            versionName = "1.6.0",
+            title = "全能压缩包 · AES-256 隐私保险箱 · EXIF 隐私抹除",
+            highlights = listOf(
+                "新增 7z / RAR / TAR.GZ / TAR.BZ2 / TAR.XZ 压缩包免解压浏览与解压",
+                "新增本地 AES-256-GCM 硬件密钥隐私保险箱（切后台自动锁定、防截屏、纯内存零残留预览）",
+                "新增照片 EXIF 拍摄参数查看与无损一键抹除 GPS 定位及设备隐私信息"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 8,
+            versionName = "1.5.0",
+            title = "批量重命名 · 上下双栏分屏 · 彩色标签 · 内容搜索",
+            highlights = listOf(
+                "新增批量重命名器（查找替换/正则、前缀后缀、序号、日期、大小写与冲突防覆盖）",
+                "新增竖屏上下双栏分屏模式，支持拖动分割线与跨栏一键复制/移动",
+                "新增仿 macOS Finder 6 色彩色标签、多条件高级筛选与 4 路并发文本内容 Grep 搜索"
+            )
+        ),
+        FolioReleaseNote(
+            versionCode = 7,
+            versionName = "1.4.0",
+            title = "本地回收站 · 区间连选 · 局域网快传",
+            highlights = listOf(
+                "新增本地回收站（30 天过期自动清理、秒级移入与原路径还原）与区间连选",
+                "新增手机 ↔ Mac / Windows 零客户端局域网快传与双向剪贴板同步"
+            )
+        )
+    )
+
+    /**
+     * Returns the release notes that should pop up on launch for [currentVersionCode],
+     * or an empty list if the user has already dismissed this version.
+     */
+    fun notesToShowOnLaunch(
+        lastSeenVersionCode: Int,
+        currentVersionCode: Int
+    ): List<FolioReleaseNote> {
+        if (lastSeenVersionCode >= currentVersionCode) return emptyList()
+        if (lastSeenVersionCode <= 0) {
+            return listOfNotNull(allReleases.firstOrNull())
+        }
+        val unseen = allReleases.filter { it.versionCode > lastSeenVersionCode && it.versionCode <= currentVersionCode }
+        return unseen.ifEmpty { listOfNotNull(allReleases.firstOrNull()) }
+    }
+}

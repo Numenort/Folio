@@ -8,9 +8,13 @@ import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.folio.files.BuildConfig
 import com.folio.files.FolioApplication
 import com.folio.files.data.AppThemeMode
 import com.folio.files.data.FinderTagColor
+import com.folio.files.data.FolioChangelog
+import com.folio.files.data.FolioReleaseNote
+import com.folio.files.data.MediaOpenBehavior
 import com.folio.files.engine.BatchRenamePlanItem
 import com.folio.files.engine.BatchRenamer
 import com.folio.files.engine.ChecksumResult
@@ -100,6 +104,17 @@ sealed interface PreviewModalState {
         val isEphemeralTemp: Boolean = false,
         val error: String? = null
     ) : PreviewModalState
+    data class Media(
+        val node: FileNode?,
+        val title: String,
+        val isVideo: Boolean,
+        val sizeBytes: Long,
+        val resolvedFile: File? = null,
+        val externalUri: Uri? = null,
+        val isLoading: Boolean = false,
+        val isEphemeralTemp: Boolean = false,
+        val error: String? = null
+    ) : PreviewModalState
     data class Text(
         val node: FileNode?,
         val title: String,
@@ -186,7 +201,11 @@ data class FileBrowserUiState(
     val secondaryPane: SecondaryPaneState = SecondaryPaneState(),
     val isVaultMode: Boolean = false,
     val vaultState: VaultUiState = VaultUiState(),
-    val photoExifState: PhotoExifSheetState? = null
+    val photoExifState: PhotoExifSheetState? = null,
+    val mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
+    val pendingMediaChoiceNode: FileNode? = null,
+    val changelogDialogNotes: List<FolioReleaseNote>? = null,
+    val changelogShowFullHistory: Boolean = false
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
     val activeTab: BrowserTab? get() = tabs.firstOrNull { it.id == activeTabId }
@@ -233,6 +252,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val density = prefs.loadViewDensity()
         val theme = prefs.loadThemeMode()
         val customFavs = prefs.loadCustomFavorites()
+        val mediaBehavior = prefs.loadMediaOpenBehavior()
+        val unseenChangelog = FolioChangelog.notesToShowOnLaunch(
+            lastSeenVersionCode = prefs.loadLastSeenVersionCode(),
+            currentVersionCode = BuildConfig.VERSION_CODE
+        ).takeIf { it.isNotEmpty() }
         // Zero main-thread StorageManager IPC or StatFs syscalls during cold start
         val initialVolumes = storageRepo.getCachedOrDefaultVolumes()
         val primaryRoot = initialVolumes.first().rootPath
@@ -254,6 +278,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             sortConfig = sortCfg,
             viewDensity = density,
             themeMode = theme,
+            mediaOpenBehavior = mediaBehavior,
+            changelogDialogNotes = unseenChangelog,
+            changelogShowFullHistory = false,
             shizukuStatus = shizukuController.status.value
         )
 
@@ -1964,10 +1991,128 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
         when {
             node.isImage -> openImageGallery(node, contextList ?: _uiState.value.items)
+            node.category == FileCategory.VIDEO || node.category == FileCategory.AUDIO -> {
+                when (_uiState.value.mediaOpenBehavior) {
+                    MediaOpenBehavior.BUILT_IN -> openMediaPreview(node)
+                    MediaOpenBehavior.EXTERNAL -> openExternally(node)
+                    MediaOpenBehavior.ASK -> _uiState.update { it.copy(pendingMediaChoiceNode = node) }
+                }
+            }
             node.category == FileCategory.PDF -> openPdfPreview(node)
             UniversalArchiveEngine.isSupportedArchive(node.name) -> openZipBrowser(node)
             node.isTextPreviewable -> openTextPreview(node)
             else -> openExternally(node)
+        }
+    }
+
+    fun dismissMediaOpenChoice() {
+        _uiState.update { it.copy(pendingMediaChoiceNode = null) }
+    }
+
+    fun setMediaOpenBehavior(behavior: MediaOpenBehavior) {
+        prefs.saveMediaOpenBehavior(behavior)
+        _uiState.update { it.copy(mediaOpenBehavior = behavior) }
+        val label = when (behavior) {
+            MediaOpenBehavior.ASK -> "每次询问"
+            MediaOpenBehavior.BUILT_IN -> "始终使用 Folio 内置播放"
+            MediaOpenBehavior.EXTERNAL -> "始终选择其他应用打开"
+        }
+        emitToast("音视频打开方式：$label")
+    }
+
+    fun chooseBuiltInMediaPlayer(node: FileNode, rememberChoice: Boolean) {
+        if (rememberChoice) {
+            prefs.saveMediaOpenBehavior(MediaOpenBehavior.BUILT_IN)
+            _uiState.update { it.copy(mediaOpenBehavior = MediaOpenBehavior.BUILT_IN, pendingMediaChoiceNode = null) }
+        } else {
+            _uiState.update { it.copy(pendingMediaChoiceNode = null) }
+        }
+        openMediaPreview(node)
+    }
+
+    fun chooseExternalMediaPlayer(node: FileNode, rememberChoice: Boolean) {
+        if (rememberChoice) {
+            prefs.saveMediaOpenBehavior(MediaOpenBehavior.EXTERNAL)
+            _uiState.update { it.copy(mediaOpenBehavior = MediaOpenBehavior.EXTERNAL, pendingMediaChoiceNode = null) }
+        } else {
+            _uiState.update { it.copy(pendingMediaChoiceNode = null) }
+        }
+        openExternally(node)
+    }
+
+    fun openMediaPreview(node: FileNode) {
+        val isVideo = node.category == FileCategory.VIDEO
+        val direct = File(node.path)
+        if ((node.backend == StorageBackend.LOCAL_POSIX || node.backend == StorageBackend.SD_CARD) && direct.canRead()) {
+            _uiState.update {
+                it.copy(
+                    previewState = PreviewModalState.Media(
+                        node = node,
+                        title = node.name,
+                        isVideo = isVideo,
+                        sizeBytes = node.size.coerceAtLeast(0L),
+                        resolvedFile = direct,
+                        isLoading = false
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                previewState = PreviewModalState.Media(
+                    node = node,
+                    title = node.name,
+                    isVideo = isVideo,
+                    sizeBytes = node.size.coerceAtLeast(0L),
+                    isLoading = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val res = runCatching { ExternalFileOpener.materializeToTempFile(app, engine, node) }
+            _uiState.update {
+                it.copy(
+                    previewState = PreviewModalState.Media(
+                        node = node,
+                        title = node.name,
+                        isVideo = isVideo,
+                        sizeBytes = node.size.coerceAtLeast(0L),
+                        resolvedFile = res.getOrNull(),
+                        isLoading = false,
+                        error = res.exceptionOrNull()?.message
+                    )
+                )
+            }
+        }
+    }
+
+    fun openExternalMediaUri(uri: Uri, displayName: String, isVideo: Boolean) {
+        _uiState.update {
+            it.copy(
+                previewState = PreviewModalState.Media(
+                    node = null,
+                    title = displayName.ifBlank { if (isVideo) "视频播放" else "音频播放" },
+                    isVideo = isVideo,
+                    sizeBytes = 0L,
+                    externalUri = uri,
+                    isLoading = false
+                )
+            )
+        }
+    }
+
+    fun dismissChangelogDialog() {
+        prefs.saveLastSeenVersionCode(BuildConfig.VERSION_CODE)
+        _uiState.update { it.copy(changelogDialogNotes = null, changelogShowFullHistory = false) }
+    }
+
+    fun openChangelogHistory() {
+        _uiState.update {
+            it.copy(
+                changelogDialogNotes = FolioChangelog.allReleases,
+                changelogShowFullHistory = true
+            )
         }
     }
 
@@ -2179,6 +2324,10 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val cur = _uiState.value.previewState
         _uiState.update { it.copy(previewState = PreviewModalState.None) }
         if (cur is PreviewModalState.Pdf && cur.isEphemeralTemp) {
+            cur.resolvedFile?.let { tmp ->
+                viewModelScope.launch(Dispatchers.IO) { runCatching { tmp.delete() } }
+            }
+        } else if (cur is PreviewModalState.Media && cur.isEphemeralTemp) {
             cur.resolvedFile?.let { tmp ->
                 viewModelScope.launch(Dispatchers.IO) { runCatching { tmp.delete() } }
             }
@@ -2790,6 +2939,38 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                             previewState = PreviewModalState.Pdf(
                                 node = null,
                                 title = entry.originalName,
+                                sizeBytes = entry.sizeBytes,
+                                resolvedFile = res.getOrNull(),
+                                isLoading = false,
+                                isEphemeralTemp = true,
+                                error = res.exceptionOrNull()?.message
+                            )
+                        )
+                    }
+                }
+            }
+            entry.category == FileCategory.VIDEO || entry.category == FileCategory.AUDIO -> {
+                val isVid = entry.category == FileCategory.VIDEO
+                _uiState.update {
+                    it.copy(
+                        previewState = PreviewModalState.Media(
+                            node = null,
+                            title = entry.originalName,
+                            isVideo = isVid,
+                            sizeBytes = entry.sizeBytes,
+                            isLoading = true,
+                            isEphemeralTemp = true
+                        )
+                    )
+                }
+                viewModelScope.launch {
+                    val res = vaultManager.decryptToEphemeralFile(entry)
+                    _uiState.update {
+                        it.copy(
+                            previewState = PreviewModalState.Media(
+                                node = null,
+                                title = entry.originalName,
+                                isVideo = isVid,
                                 sizeBytes = entry.sizeBytes,
                                 resolvedFile = res.getOrNull(),
                                 isLoading = false,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
@@ -52,9 +53,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folio.files.BuildConfig
 import com.folio.files.R
 import com.folio.files.data.AppThemeMode
 import com.folio.files.data.FinderTagColor
+import com.folio.files.data.MediaOpenBehavior
 import com.folio.files.engine.TrashSummary
 import com.folio.files.model.FavoriteItem
 import com.folio.files.model.ShizukuStatus
@@ -71,6 +74,7 @@ fun SidebarDrawer(
     customFavorites: List<FavoriteItem>,
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
+    mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
     isTrashMode: Boolean = false,
@@ -92,7 +96,9 @@ fun SidebarDrawer(
     onOpenTag: (FinderTagColor) -> Unit = {},
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
-    onThemeModeSelected: (AppThemeMode) -> Unit
+    onThemeModeSelected: (AppThemeMode) -> Unit,
+    onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
+    onOpenChangelog: () -> Unit = {}
 ) {
     val palette = FolioThemeTokens.palette
     val primaryRoot = volumes.firstOrNull { it.isPrimary }?.rootPath ?: "/storage/emulated/0"
@@ -351,7 +357,84 @@ fun SidebarDrawer(
                 currentHz = currentRefreshRateHz,
                 maxHz = maxRefreshRateHz
             )
+            Spacer(Modifier.height(10.dp))
+            SectionHeader("音视频打开方式")
+            MediaOpenBehaviorSelector(
+                selected = mediaOpenBehavior,
+                onSelect = onMediaOpenBehaviorSelected
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceSubtle.copy(alpha = 0.65f))
+                    .clickable(onClick = onOpenChangelog)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Folio v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "更新日志",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent
+                )
+            }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun MediaOpenBehaviorSelector(
+    selected: MediaOpenBehavior,
+    onSelect: (MediaOpenBehavior) -> Unit
+) {
+    val palette = FolioThemeTokens.palette
+    val options = listOf(
+        MediaOpenBehavior.ASK to "每次询问",
+        MediaOpenBehavior.BUILT_IN to "内置播放",
+        MediaOpenBehavior.EXTERNAL to "其他应用"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.surfaceSubtle)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        options.forEach { (mode, title) ->
+            val isSelected = mode == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isSelected) palette.surfaceElevated else Color.Transparent)
+                    .clickable { onSelect(mode) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) palette.textPrimary else palette.textSecondary
+                )
+            }
         }
     }
 }

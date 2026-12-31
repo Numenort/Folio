@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -45,6 +46,7 @@ import com.folio.files.ui.components.AnalyticsSubTab
 import com.folio.files.ui.components.AnalyticsTabStrip
 import com.folio.files.ui.components.AppSafPickerSheet
 import com.folio.files.ui.components.BatchRenameSheet
+import com.folio.files.ui.components.ChangelogDialog
 import com.folio.files.ui.components.ClipboardFloatingPill
 import com.folio.files.ui.components.ContentSearchResultsView
 import com.folio.files.ui.components.CreateActionFab
@@ -56,6 +58,7 @@ import com.folio.files.ui.components.FileListContent
 import com.folio.files.ui.components.ItemContextMenuSheet
 import com.folio.files.ui.components.LanTransferOverlay
 import com.folio.files.ui.components.LargeFilesView
+import com.folio.files.ui.components.MediaOpenChoiceDialog
 import com.folio.files.ui.components.PathJumpDialog
 import com.folio.files.ui.components.PhotoExifBottomSheet
 import com.folio.files.ui.components.QuickLookOverlay
@@ -108,6 +111,7 @@ class MainActivity : ComponentActivity() {
         refreshDisplayRate()
 
         (application as FolioApplication).shizukuController.register()
+        handleIncomingViewIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -128,6 +132,40 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingViewIntent(intent)
+    }
+
+    private fun handleIncomingViewIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val mime = (intent.type ?: contentResolver.getType(uri)).orEmpty().lowercase()
+        val displayName = resolveDisplayNameFromUri(uri)
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val isVideo = mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp", "ts", "flv")
+        val isAudio = mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma")
+        if (isVideo || isAudio) {
+            viewModel.openExternalMediaUri(uri, displayName, isVideo)
+        }
+    }
+
+    private fun resolveDisplayNameFromUri(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "媒体文件" } ?: "媒体文件"
     }
 
     override fun onResume() {
@@ -271,6 +309,7 @@ private fun FolioBrowserScreen(
                 customFavorites = state.customFavorites,
                 shizukuStatus = state.shizukuStatus,
                 themeMode = state.themeMode,
+                mediaOpenBehavior = state.mediaOpenBehavior,
                 isUsageChartMode = state.isUsageChartMode,
                 isRecentsMode = state.isRecentsMode,
                 isTrashMode = state.isTrashMode,
@@ -321,7 +360,12 @@ private fun FolioBrowserScreen(
                     scope.launch { drawerState.close() }
                 },
                 onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
-                onThemeModeSelected = viewModel::setThemeMode
+                onThemeModeSelected = viewModel::setThemeMode,
+                onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
+                onOpenChangelog = {
+                    viewModel.openChangelogHistory()
+                    scope.launch { drawerState.close() }
+                }
             )
         }
     ) {
@@ -901,6 +945,25 @@ private fun FolioBrowserScreen(
             onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
             onDismiss = viewModel::closePhotoExif
         )
+    }
+
+    state.pendingMediaChoiceNode?.let { mediaNode ->
+        MediaOpenChoiceDialog(
+            node = mediaNode,
+            onPlayBuiltIn = { remember -> viewModel.chooseBuiltInMediaPlayer(mediaNode, remember) },
+            onOpenWithOtherApp = { remember -> viewModel.chooseExternalMediaPlayer(mediaNode, remember) },
+            onDismiss = viewModel::dismissMediaOpenChoice
+        )
+    }
+
+    state.changelogDialogNotes?.let { notes ->
+        if (notes.isNotEmpty()) {
+            ChangelogDialog(
+                highlightedNotes = notes,
+                showFullHistoryInitially = state.changelogShowFullHistory,
+                onDismiss = viewModel::dismissChangelogDialog
+            )
+        }
     }
 
     state.inspectorState?.let { inspector ->
