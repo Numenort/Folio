@@ -90,7 +90,8 @@ class LanWebServer(
     private val deviceName: String,
     private val webHtmlProvider: () -> ByteArray,
     private val allowedTrashRootsProvider: () -> List<String>,
-    private val onFilesChanged: (String) -> Unit = {}
+    private val onFilesChanged: (String) -> Unit = {},
+    private val thumbnailProvider: ((File, Int) -> ByteArray?)? = null
 ) {
     private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
     val state: StateFlow<LanServerState> = _state.asStateFlow()
@@ -369,6 +370,9 @@ class LanWebServer(
 
             when {
                 method == "GET" && path == "/api/list" -> handleList(output, query)
+                (method == "GET" || method == "HEAD") && path == "/api/thumb" -> {
+                    handleThumbnail(output, query, headOnly = method == "HEAD")
+                }
                 (method == "GET" || method == "HEAD") && path == "/api/download" -> {
                     socket.soTimeout = 120_000
                     handleDownload(output, query, headers, clientIp, headOnly = method == "HEAD")
@@ -473,6 +477,45 @@ class LanWebServer(
                 "items" to items
             )
         )
+    }
+
+    private fun handleThumbnail(
+        output: OutputStream,
+        query: Map<String, String>,
+        headOnly: Boolean
+    ) {
+        val provider = thumbnailProvider
+        if (provider == null) {
+            sendEmpty(output, 404, "Not Found")
+            return
+        }
+        val relPath = query["path"].orEmpty()
+        val file = LanNetworkUtils.resolveSafeChild(rootDir, relPath)
+        if (file == null) {
+            sendJson(output, 403, "Forbidden", mapOf("error" to "禁止访问越界路径"))
+            return
+        }
+        if (!file.exists() || !file.isFile) {
+            sendEmpty(output, 404, "Not Found")
+            return
+        }
+        val maxDim = query["size"]?.toIntOrNull()?.coerceIn(64, 480) ?: 240
+        val bytes = runCatching { provider(file, maxDim) }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            sendEmpty(output, 404, "Not Found")
+            return
+        }
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: image/jpeg\r\n")
+        sb.append("Content-Length: ").append(bytes.size).append("\r\n")
+        sb.append("Cache-Control: private, max-age=600\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+        if (!headOnly) {
+            output.write(bytes)
+        }
+        output.flush()
     }
 
     private fun handleDownload(

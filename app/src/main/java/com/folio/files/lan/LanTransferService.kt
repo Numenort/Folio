@@ -6,10 +6,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ThumbnailUtils
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.util.LruCache
+import android.util.Size
 import androidx.core.app.NotificationCompat
+import androidx.exifinterface.media.ExifInterface
 import com.folio.files.FolioApplication
 import com.folio.files.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +28,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Semaphore
 
 /**
  * Application-scoped controller that owns the embedded [LanWebServer], loads the bundled
@@ -43,12 +53,102 @@ class LanTransferController(
     private val _changedDirs = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val changedDirs: SharedFlow<String> = _changedDirs.asSharedFlow()
 
+    private val thumbCache = object : LruCache<String, ByteArray>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
+    }
+    private val thumbDecodeSemaphore = Semaphore(3)
+
     val server: LanWebServer = LanWebServer(
         deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         webHtmlProvider = { cachedHtml },
         allowedTrashRootsProvider = allowedRootsProvider,
-        onFilesChanged = { dirPath -> _changedDirs.tryEmit(dirPath) }
+        onFilesChanged = { dirPath -> _changedDirs.tryEmit(dirPath) },
+        thumbnailProvider = ::generateMediaThumbnail
     )
+
+    private fun generateMediaThumbnail(file: File, maxDim: Int): ByteArray? {
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val isImage = ext in IMAGE_THUMB_EXTS
+        val isVideo = ext in VIDEO_THUMB_EXTS
+        if (!isImage && !isVideo) return null
+        val cacheKey = "${file.absolutePath}|${file.lastModified()}|$maxDim"
+        thumbCache.get(cacheKey)?.let { return it }
+
+        thumbDecodeSemaphore.acquire()
+        return try {
+            thumbCache.get(cacheKey)?.let { return it }
+            val rawBitmap: Bitmap? = if (isImage) {
+                decodeSampledImage(file, maxDim)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { ThumbnailUtils.createVideoThumbnail(file, Size(maxDim, maxDim), null) }.getOrNull()
+            } else {
+                null
+            }
+            if (rawBitmap == null) return null
+            val out = ByteArrayOutputStream(12 * 1024)
+            try {
+                rawBitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            } finally {
+                rawBitmap.recycle()
+            }
+            val bytes = out.toByteArray()
+            if (bytes.isNotEmpty()) {
+                thumbCache.put(cacheKey, bytes)
+            }
+            bytes
+        } catch (_: Throwable) {
+            null
+        } finally {
+            thumbDecodeSemaphore.release()
+        }
+    }
+
+    private fun decodeSampledImage(file: File, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+
+        var sample = 1
+        while ((w / sample) > maxDim * 2 || (h / sample) > maxDim * 2) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        val rotation = readExifRotation(file)
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val scale = if (maxSide > maxDim) maxDim.toFloat() / maxSide.toFloat() else 1f
+        if (rotation == 0 && scale >= 0.99f) return decoded
+
+        val matrix = Matrix().apply {
+            if (scale < 0.99f) postScale(scale, scale)
+            if (rotation != 0) postRotate(rotation.toFloat())
+        }
+        val transformed = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (transformed !== decoded) decoded.recycle()
+        return transformed
+    }
+
+    private fun readExifRotation(file: File): Int {
+        return runCatching {
+            val exif = ExifInterface(file.absolutePath)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        }.getOrDefault(0)
+    }
+
+    companion object {
+        private val IMAGE_THUMB_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif")
+        private val VIDEO_THUMB_EXTS = setOf("mp4", "mkv", "mov", "webm", "m4v", "3gp", "avi")
+    }
 
     val state: StateFlow<LanServerState> = server.state
 
@@ -79,6 +179,7 @@ class LanTransferController(
 
     fun stopServer() {
         server.stop()
+        thumbCache.evictAll()
         runCatching { context.stopService(Intent(context, LanTransferService::class.java)) }
     }
 

@@ -25,10 +25,16 @@ class LanWebServerTest {
         val root = tempFolder.newFolder("lan_root")
         File(root, "hello.txt").writeText("0123456789ABCDEFGHIJ", StandardCharsets.UTF_8)
 
+        val fakeThumbBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        File(root, "photo.jpg").writeBytes(fakeThumbBytes)
+
         val server = LanWebServer(
             deviceName = "TestPhone",
             webHtmlProvider = { "<html>Folio LAN</html>".toByteArray(StandardCharsets.UTF_8) },
-            allowedTrashRootsProvider = { listOf(root.absolutePath) }
+            allowedTrashRootsProvider = { listOf(root.absolutePath) },
+            thumbnailProvider = { file, maxDim ->
+                if (file.name.endsWith(".jpg") && maxDim in 64..480) fakeThumbBytes else null
+            }
         )
 
         val started = server.start(
@@ -108,6 +114,19 @@ class LanWebServerTest {
             // 6. Path traversal attack MUST be blocked with 403
             val evil = request("$base/api/download?path=../../etc/passwd", "GET", cookie = cookie)
             assertEquals(403, evil.code)
+
+            // 6b. Thumbnail endpoint returns cached JPEG for images and blocks traversal
+            val thumbUnauth = request("$base/api/thumb?path=photo.jpg&size=240", "GET")
+            assertEquals(401, thumbUnauth.code)
+            val thumbOk = request("$base/api/thumb?path=photo.jpg&size=240", "GET", cookie = cookie)
+            assertEquals(200, thumbOk.code)
+            assertEquals("image/jpeg", thumbOk.headers["Content-Type"]?.firstOrNull())
+            assertTrue(thumbOk.headers["Cache-Control"]?.firstOrNull().orEmpty().contains("max-age=600"))
+            assertEquals(fakeThumbBytes.size, thumbOk.body.size)
+            val thumbEvil = request("$base/api/thumb?path=../../etc/passwd", "GET", cookie = cookie)
+            assertEquals(403, thumbEvil.code)
+            val thumbNonImage = request("$base/api/thumb?path=hello.txt", "GET", cookie = cookie)
+            assertEquals(404, thumbNonImage.code)
 
             // 7. Bidirectional clipboard sync
             val clipPost = request(
