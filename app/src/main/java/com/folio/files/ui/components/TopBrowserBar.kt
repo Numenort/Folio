@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folio.files.data.AppThemeStyle
 import com.folio.files.data.FinderTagColor
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
@@ -113,13 +114,24 @@ fun TopBrowserBar(
     onCancelTransfer: () -> Unit
 ) {
     val palette = FolioThemeTokens.palette
+    val themeStyle = FolioThemeTokens.style
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(palette.surfaceElevated)
-            .statusBarsPadding()
     ) {
+        if (themeStyle != AppThemeStyle.DEFAULT) {
+            TopBarSeasonalBackdrop(
+                style = themeStyle,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+        ) {
         if (isSearchActive) {
             SearchTopRow(
                 query = searchQuery,
@@ -164,20 +176,26 @@ fun TopBrowserBar(
                         )
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
-                    Text(
-                        text = when {
-                            isVaultMode -> "隐私保险箱"
-                            isTrashMode -> "本地回收站"
-                            isRecentsMode -> "最近文件"
-                            activeTagTitle != null -> "标签 · $activeTagTitle"
-                            isSplitPaneMode -> "上下双栏分屏"
-                            else -> breadcrumbs.lastOrNull()?.label ?: "Folio"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (themeStyle != AppThemeStyle.DEFAULT) {
+                            ThemeStyleBadgeIcon(style = themeStyle, size = 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = when {
+                                isVaultMode -> "隐私保险箱"
+                                isTrashMode -> "本地回收站"
+                                isRecentsMode -> "最近文件"
+                                activeTagTitle != null -> "标签 · $activeTagTitle"
+                                isSplitPaneMode -> "上下双栏分屏"
+                                else -> breadcrumbs.lastOrNull()?.label ?: "Folio"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = when {
                             isVaultMode -> "AES-256-GCM 硬件加密 · 防截屏"
@@ -303,6 +321,7 @@ fun TopBrowserBar(
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+        }
     }
 }
 

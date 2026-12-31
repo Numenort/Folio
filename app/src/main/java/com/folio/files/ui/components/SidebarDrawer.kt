@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.folio.files.BuildConfig
 import com.folio.files.R
 import com.folio.files.data.AppThemeMode
+import com.folio.files.data.AppThemeStyle
 import com.folio.files.data.FinderTagColor
 import com.folio.files.data.MediaOpenBehavior
 import com.folio.files.engine.TrashSummary
@@ -74,6 +75,7 @@ fun SidebarDrawer(
     customFavorites: List<FavoriteItem>,
     shizukuStatus: ShizukuStatus,
     themeMode: AppThemeMode,
+    themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
     mediaOpenBehavior: MediaOpenBehavior = MediaOpenBehavior.ASK,
     isUsageChartMode: Boolean,
     isRecentsMode: Boolean = false,
@@ -97,6 +99,7 @@ fun SidebarDrawer(
     onOpenStorageAnalyzer: (String) -> Unit,
     onRemoveCustomFavorite: (String) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit,
+    onThemeStyleSelected: (AppThemeStyle) -> Unit = {},
     onMediaOpenBehaviorSelected: (MediaOpenBehavior) -> Unit = {},
     onOpenChangelog: () -> Unit = {}
 ) {
@@ -119,42 +122,63 @@ fun SidebarDrawer(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Minimal brand header
+            // Brand header with playful seasonal hat overlay & corner illustration
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Color.White)
-                        .border(0.5.dp, palette.hairline, RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                        contentDescription = "Folio",
-                        contentScale = ContentScale.Crop,
+                Box(modifier = Modifier.size(44.dp)) {
+                    Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .scale(1.45f)
-                    )
+                            .align(Alignment.BottomStart)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color.White)
+                            .border(0.5.dp, palette.hairline, RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                            contentDescription = "Folio",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .scale(1.45f)
+                        )
+                    }
+                    if (themeStyle != AppThemeStyle.DEFAULT) {
+                        BrandLogoSeasonalHat(
+                            style = themeStyle,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        )
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column {
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Folio",
                         style = MaterialTheme.typography.titleLarge,
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "本地文件系统",
+                        text = when (themeStyle) {
+                            AppThemeStyle.CHRISTMAS -> "圣诞限定 · 本地文件"
+                            AppThemeStyle.SPRING -> "春日樱风 · 本地文件"
+                            AppThemeStyle.SUMMER -> "盛夏晴海 · 本地文件"
+                            AppThemeStyle.AUTUMN -> "秋意流金 · 本地文件"
+                            AppThemeStyle.WINTER -> "冬日霜雪 · 本地文件"
+                            AppThemeStyle.DEFAULT -> "本地文件系统"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted
+                        color = if (themeStyle != AppThemeStyle.DEFAULT) palette.accent else palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (themeStyle != AppThemeStyle.DEFAULT) {
+                    SidebarHeaderSeasonalArt(style = themeStyle)
                 }
             }
 
@@ -346,10 +370,12 @@ fun SidebarDrawer(
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
             Spacer(Modifier.height(12.dp))
 
-            SectionHeader("外观主题")
+            SectionHeader("外观与主题")
             ThemeModeSelector(
-                selected = themeMode,
-                onSelect = onThemeModeSelected
+                selectedMode = themeMode,
+                selectedStyle = themeStyle,
+                onSelectMode = onThemeModeSelected,
+                onSelectStyle = onThemeStyleSelected
             )
 
             Spacer(Modifier.height(12.dp))
@@ -574,31 +600,34 @@ private fun DrawerNavItem(
 
 @Composable
 private fun ThemeModeSelector(
-    selected: AppThemeMode,
-    onSelect: (AppThemeMode) -> Unit
+    selectedMode: AppThemeMode,
+    selectedStyle: AppThemeStyle,
+    onSelectMode: (AppThemeMode) -> Unit,
+    onSelectStyle: (AppThemeStyle) -> Unit
 ) {
     val palette = FolioThemeTokens.palette
-    val baseOptions = listOf(
+    val brightnessOptions = listOf(
         AppThemeMode.SYSTEM to "自动",
         AppThemeMode.LIGHT to "浅色",
         AppThemeMode.DARK to "深色",
         AppThemeMode.OLED_BLACK to "纯黑"
     )
-    data class SeasonalThemeOption(
-        val mode: AppThemeMode,
+    data class StyleOption(
+        val style: AppThemeStyle,
         val label: String,
-        val swatch: Color,
-        val secondaryDot: Color
+        val dotColor: Color
     )
-    val seasonalOptions = listOf(
-        SeasonalThemeOption(AppThemeMode.CHRISTMAS, "🎄 圣诞", Color(0xFFC41E3A), Color(0xFF15803D)),
-        SeasonalThemeOption(AppThemeMode.SPRING, "🌸 春", Color(0xFFDB4B7E), Color(0xFF1E9E63)),
-        SeasonalThemeOption(AppThemeMode.SUMMER, "🌊 夏", Color(0xFF0284C7), Color(0xFF0D9488)),
-        SeasonalThemeOption(AppThemeMode.AUTUMN, "🍁 秋", Color(0xFFC2410C), Color(0xFFB45309)),
-        SeasonalThemeOption(AppThemeMode.WINTER, "❄️ 冬", Color(0xFF0B1320), Color(0xFF7DD3FC))
+    val styleOptions = listOf(
+        StyleOption(AppThemeStyle.DEFAULT, "默认", Color(0xFF2563EB)),
+        StyleOption(AppThemeStyle.CHRISTMAS, "圣诞", Color(0xFFC41E3A)),
+        StyleOption(AppThemeStyle.SPRING, "春季", Color(0xFFDB4B7E)),
+        StyleOption(AppThemeStyle.SUMMER, "夏季", Color(0xFF0284C7)),
+        StyleOption(AppThemeStyle.AUTUMN, "秋季", Color(0xFFC2410C)),
+        StyleOption(AppThemeStyle.WINTER, "冬季", Color(0xFF38BDF8))
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Orthogonal Brightness Mode (works with ALL seasonal styles!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -607,14 +636,14 @@ private fun ThemeModeSelector(
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            baseOptions.forEach { (mode, title) ->
-                val isSelected = mode == selected
+            brightnessOptions.forEach { (mode, title) ->
+                val isSelected = mode == selectedMode
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (isSelected) palette.surfaceElevated else Color.Transparent)
-                        .clickable { onSelect(mode) }
+                        .clickable { onSelectMode(mode) }
                         .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -628,15 +657,15 @@ private fun ThemeModeSelector(
             }
         }
 
-        // Festive & Four Seasons Theme Grid (2 rows: Christmas + Spring/Summer, Autumn/Winter)
-        val rows = listOf(seasonalOptions.take(3), seasonalOptions.drop(3))
+        // Festive & Four Seasons Style Grid (2 rows x 3 cols with bespoke vector mini-icons)
+        val rows = listOf(styleOptions.take(3), styleOptions.drop(3))
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowItems.forEach { opt ->
-                    val isSelected = opt.mode == selected
+                    val isSelected = opt.style == selectedStyle
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -647,18 +676,21 @@ private fun ThemeModeSelector(
                                 color = if (isSelected) palette.accent else palette.hairline,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .clickable { onSelect(opt.mode) }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                            .clickable { onSelectStyle(opt.style) }
+                            .padding(horizontal = 7.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(opt.swatch)
-                                .border(1.dp, opt.secondaryDot, CircleShape)
-                        )
+                        if (opt.style == AppThemeStyle.DEFAULT) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(opt.dotColor)
+                            )
+                        } else {
+                            ThemeStyleBadgeIcon(style = opt.style, size = 16.dp)
+                        }
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = opt.label,

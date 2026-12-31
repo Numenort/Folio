@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.folio.files.BuildConfig
 import com.folio.files.FolioApplication
 import com.folio.files.data.AppThemeMode
+import com.folio.files.data.AppThemeStyle
 import com.folio.files.data.FinderTagColor
 import com.folio.files.data.FolioChangelog
 import com.folio.files.data.FolioReleaseNote
@@ -157,6 +158,7 @@ data class FileBrowserUiState(
     val sortConfig: SortConfig = SortConfig(),
     val viewDensity: ViewDensity = ViewDensity.COMFORTABLE,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeStyle: AppThemeStyle = AppThemeStyle.DEFAULT,
     val selectedPaths: Set<String> = emptySet(),
     val selectionAnchorPath: String? = null,
     val isRangePickMode: Boolean = false,
@@ -251,6 +253,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val sortCfg = prefs.loadSortConfig()
         val density = prefs.loadViewDensity()
         val theme = prefs.loadThemeMode()
+        val themeStyle = prefs.loadThemeStyle()
         val customFavs = prefs.loadCustomFavorites()
         val mediaBehavior = prefs.loadMediaOpenBehavior()
         val unseenChangelog = FolioChangelog.notesToShowOnLaunch(
@@ -278,6 +281,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             sortConfig = sortCfg,
             viewDensity = density,
             themeMode = theme,
+            themeStyle = themeStyle,
             mediaOpenBehavior = mediaBehavior,
             changelogDialogNotes = unseenChangelog,
             changelogShowFullHistory = false,
@@ -1457,6 +1461,11 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     fun setThemeMode(mode: AppThemeMode) {
         prefs.saveThemeMode(mode)
         _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setThemeStyle(style: AppThemeStyle) {
+        prefs.saveThemeStyle(style)
+        _uiState.update { it.copy(themeStyle = style) }
     }
 
     fun setSearchActive(active: Boolean) {

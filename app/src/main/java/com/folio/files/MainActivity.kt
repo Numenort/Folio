@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
-            FolioTheme(themeMode = state.themeMode) {
+            FolioTheme(themeMode = state.themeMode, themeStyle = state.themeStyle) {
                 FolioBrowserScreen(
                     viewModel = viewModel,
                     currentRefreshRateHz = currentRefreshRateHz,
@@ -309,6 +309,7 @@ private fun FolioBrowserScreen(
                 customFavorites = state.customFavorites,
                 shizukuStatus = state.shizukuStatus,
                 themeMode = state.themeMode,
+                themeStyle = state.themeStyle,
                 mediaOpenBehavior = state.mediaOpenBehavior,
                 isUsageChartMode = state.isUsageChartMode,
                 isRecentsMode = state.isRecentsMode,
@@ -361,6 +362,7 @@ private fun FolioBrowserScreen(
                 },
                 onRemoveCustomFavorite = { path -> viewModel.togglePinFavorite(path) },
                 onThemeModeSelected = viewModel::setThemeMode,
+                onThemeStyleSelected = viewModel::setThemeStyle,
                 onMediaOpenBehaviorSelected = viewModel::setMediaOpenBehavior,
                 onOpenChangelog = {
                     viewModel.openChangelogHistory()

@@ -11,7 +11,11 @@ enum class AppThemeMode {
     SYSTEM,
     LIGHT,
     DARK,
-    OLED_BLACK,
+    OLED_BLACK
+}
+
+enum class AppThemeStyle {
+    DEFAULT,
     CHRISTMAS,
     SPRING,
     SUMMER,
@@ -64,13 +68,33 @@ class FolioPreferences(context: Context) {
     }
 
     fun loadThemeMode(): AppThemeMode {
-        return runCatching {
-            AppThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name)!!)
-        }.getOrDefault(AppThemeMode.SYSTEM)
+        val raw = prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name).orEmpty()
+        return runCatching { AppThemeMode.valueOf(raw) }.getOrElse {
+            // Migrate legacy v1.8.0 seasonal values stored inside KEY_THEME_MODE cleanly
+            if (raw == AppThemeStyle.WINTER.name) AppThemeMode.DARK else AppThemeMode.SYSTEM
+        }
     }
 
     fun saveThemeMode(mode: AppThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun loadThemeStyle(): AppThemeStyle {
+        val savedStyle = prefs.getString(KEY_THEME_STYLE, null)
+        if (savedStyle != null) {
+            return runCatching { AppThemeStyle.valueOf(savedStyle) }.getOrDefault(AppThemeStyle.DEFAULT)
+        }
+        // Migrate legacy v1.8.0 seasonal selection if user previously picked one in KEY_THEME_MODE
+        val legacyMode = prefs.getString(KEY_THEME_MODE, null)
+        return if (legacyMode != null) {
+            runCatching { AppThemeStyle.valueOf(legacyMode) }.getOrDefault(AppThemeStyle.DEFAULT)
+        } else {
+            AppThemeStyle.DEFAULT
+        }
+    }
+
+    fun saveThemeStyle(style: AppThemeStyle) {
+        prefs.edit().putString(KEY_THEME_STYLE, style.name).apply()
     }
 
     fun loadCustomFavorites(): List<FavoriteItem> {
@@ -119,6 +143,7 @@ class FolioPreferences(context: Context) {
         private const val KEY_SHOW_HIDDEN = "show_hidden"
         private const val KEY_VIEW_DENSITY = "view_density"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_THEME_STYLE = "theme_style"
         private const val KEY_FAVORITES = "custom_favorites"
         private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
         private const val KEY_MEDIA_OPEN_BEHAVIOR = "media_open_behavior"

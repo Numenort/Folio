@@ -18,6 +18,15 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 16,
+            versionName = "1.8.1",
+            title = "主题专属矢量装饰 · 全主题支持浅色/深色/纯黑",
+            highlights = listOf(
+                "外观明暗与节日/四季主题彻底解耦：圣诞、春、夏、秋、冬 5 款主题全部独立适配「自动 / 浅色 / 深色 / 纯黑 OLED」四种模式（共 18 套精致配色）",
+                "纯 Canvas 手绘主题矢量点缀：圣诞（Folio 图标戴圣诞帽 + 圣诞树/礼物盒/冬青雪花）、春（五瓣樱花/嫩芽花瓣）、夏（小太阳/海浪波纹）、秋（红枫叶/银杏叶）、冬（六角冰晶雪花/红围巾小雪人），优雅融入顶部栏、侧边栏品牌头与主题选择卡片"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 15,
             versionName = "1.8.0",
             title = "音视频倒放 · 圣诞与四季主题 · 弹窗精修",
