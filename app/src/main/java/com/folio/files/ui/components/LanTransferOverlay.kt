@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -70,6 +72,8 @@ import androidx.compose.ui.unit.sp
 import com.folio.files.lan.LanServerState
 import com.folio.files.lan.LanTransferDirection
 import com.folio.files.lan.QrCodeGenerator
+import com.folio.files.lan.ScreenMirrorStats
+import com.folio.files.lan.ScreenResolutionPreset
 import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.util.FileFormatters
 
@@ -81,6 +85,7 @@ import com.folio.files.util.FileFormatters
 fun LanTransferOverlay(
     visible: Boolean,
     serverState: LanServerState,
+    screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
     currentFolderPath: String,
     currentFolderLabel: String,
     primaryRootPath: String,
@@ -98,6 +103,9 @@ fun LanTransferOverlay(
     onSelectIdleTimeout: (Int) -> Unit,
     onKickClient: (String) -> Unit,
     onSendClipboard: (String) -> Unit,
+    onRequestStartScreenMirror: () -> Unit = {},
+    onStopScreenMirror: () -> Unit = {},
+    onUpdateScreenMirrorConfig: (resolutionId: String?, fps: Int?, quality: Int?) -> Unit = { _, _, _ -> },
     onCopiedToast: (String) -> Unit
 ) {
     if (!visible) return
@@ -428,6 +436,135 @@ fun LanTransferOverlay(
                         text = if (serverState.isRunning) "停止局域网快传服务" else "启动局域网快传服务",
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+
+            // Live HD Phone Screen Mirror Card (view real-time screen in Mac / Windows browser)
+            if (serverState.isRunning) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surfaceElevated)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (screenMirrorStats.isSharing) palette.success.copy(alpha = 0.16f)
+                                    else palette.accentSoft
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (screenMirrorStats.isSharing) Icons.Rounded.ScreenShare else Icons.Rounded.StopScreenShare,
+                                contentDescription = null,
+                                tint = if (screenMirrorStats.isSharing) palette.success else palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "实时屏幕共享（网页端投屏）",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = if (screenMirrorStats.isSharing) {
+                                    val bps = screenMirrorStats.bitrateBytesPerSec
+                                    val speed = if (bps >= 1024 * 1024) {
+                                        "${"%.2f".format(bps / (1024.0 * 1024.0))} MB/s"
+                                    } else {
+                                        "${bps / 1024} KB/s"
+                                    }
+                                    "${screenMirrorStats.width}×${screenMirrorStats.height} · ${"%.1f".format(screenMirrorStats.actualFps)} FPS · $speed · ${screenMirrorStats.viewerCount} 人观看"
+                                } else {
+                                    "开启后在电脑浏览器点「实时屏幕」，支持高清晰度、切分辨率/帧数与速度监控"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (screenMirrorStats.isSharing) palette.success else palette.textMuted
+                            )
+                        }
+                    }
+
+                    // Quick resolution & FPS chips right on phone too
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ScreenResolutionPreset.entries.forEach { preset ->
+                            val selected = screenMirrorStats.resolutionPreset == preset
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
+                                    .clickable { onUpdateScreenMirrorConfig(preset.id, null, null) }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = preset.id.uppercase().let { if (it == "NATIVE") "原画" else it },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(15, 30, 60).forEach { fps ->
+                            val selected = screenMirrorStats.targetFps == fps
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accentSoft else palette.surfaceSubtle)
+                                    .clickable { onUpdateScreenMirrorConfig(null, fps, null) }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$fps FPS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            if (screenMirrorStats.isSharing) onStopScreenMirror()
+                            else onRequestStartScreenMirror()
+                        },
+                        shape = RoundedCornerShape(11.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (screenMirrorStats.isSharing) palette.danger else palette.accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = if (screenMirrorStats.isSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = if (screenMirrorStats.isSharing) "停止实时屏幕共享" else "开启实时屏幕共享",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 

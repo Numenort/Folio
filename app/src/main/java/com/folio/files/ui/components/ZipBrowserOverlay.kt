@@ -56,6 +56,7 @@ import com.folio.files.util.FileFormatters
 data class ZipBrowserUiState(
     val sourceNode: FileNode,
     val resolvedZipFilePath: String? = null,
+    val password: String? = null,
     val index: ZipArchiveIndex? = null,
     val currentSubPath: String = "",
     val visibleItems: List<ZipVirtualItem> = emptyList(),

@@ -472,6 +472,65 @@
     .sidebar { width: 100%; position: static; }
     .info-drawer { position: absolute; right: 0; top: 0; bottom: 0; z-index: 6; box-shadow: -8px 0 24px rgba(0,0,0,.3); }
   }
+  /* Live Screen Mirror Theater Modal */
+  .screen-modal {
+    width: min(1180px, 96vw); height: min(92vh, 880px);
+    padding: 0; overflow: hidden; display: flex; flex-direction: column;
+    background: #0b0f17; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.12);
+  }
+  .screen-hdr {
+    padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: #111827;
+  }
+  .screen-hdr .select-pill {
+    background: #1f2937; color: #f1f5f9; border-color: rgba(255,255,255,0.14);
+  }
+  .screen-hdr .btn {
+    background: #1f2937; color: #e2e8f0; border-color: rgba(255,255,255,0.14);
+  }
+  .screen-hdr .btn:hover { background: #374151; }
+  .screen-hdr .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .screen-stage {
+    position: relative; flex: 1; min-height: 0; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at center, #141c2b 0%, #070a10 100%);
+  }
+  .screen-stage img {
+    max-width: 100%; max-height: 100%; object-fit: contain;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65); border-radius: 10px;
+    transition: transform .18s ease;
+    user-select: none; -webkit-user-drag: none;
+  }
+  .screen-hud {
+    position: absolute; top: 14px; left: 14px; z-index: 5;
+    background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+    padding: 9px 13px; font-size: 12px; color: #e2e8f0;
+    display: grid; grid-template-columns: auto auto; gap: 4px 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    pointer-events: none;
+  }
+  .screen-hud.hidden { display: none; }
+  .screen-hud .k { color: #94a3b8; }
+  .screen-hud .v { color: #38bdf8; font-weight: 700; text-align: right; }
+  .screen-hud .v.ok { color: #4ade80; }
+  .screen-wait {
+    text-align: center; padding: 28px; max-width: 440px;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+  }
+  .live-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block;
+  }
+  .live-dot.on {
+    background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.28);
+  }
+  .screen-footer {
+    padding: 7px 14px; border-top: 1px solid rgba(255,255,255,0.09);
+    background: #0f1623; font-size: 11.5px; color: #94a3b8;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+
   @media (max-width: 720px) {
     .col-date, .col-size { display: none; }
     .search-bar { width: 100%; }
@@ -497,6 +556,11 @@
     </div>
     <span class="meta-pill" id="devicePill">连接中...</span>
     <span class="meta-pill" id="spacePill" style="display:none;"></span>
+    <button class="btn" id="btnOpenScreenMirror" title="实时查看手机高清屏幕画面">
+      <span class="live-dot" id="screenLiveDot"></span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+      <span>实时屏幕</span>
+    </button>
     <div class="spacer"></div>
     <div class="search-bar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -676,6 +740,62 @@
           <div style="font-weight:700;font-size:13.5px;margin-bottom:2px;">文件与媒体信息</div>
           <div id="infoContent" class="muted" style="white-space:normal;">正在读取...</div>
         </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Phone Screen Mirror Modal -->
+  <div class="modal-bg" id="screenMirrorModal">
+    <div class="modal screen-modal" id="screenMirrorBox">
+      <div class="screen-hdr">
+        <span class="live-dot" id="smModalDot"></span>
+        <strong style="font-size:14px;margin-right:4px;">手机实时屏幕</strong>
+        <select class="select-pill" id="smResSelect" title="分辨率">
+          <option value="native">分辨率：原画</option>
+          <option value="1080p">分辨率：1080p 高清</option>
+          <option value="720p" selected>分辨率：720p 流畅</option>
+          <option value="540p">分辨率：540p 极速</option>
+        </select>
+        <select class="select-pill" id="smFpsSelect" title="目标帧数">
+          <option value="60">帧率：60 FPS</option>
+          <option value="30" selected>帧率：30 FPS</option>
+          <option value="15">帧率：15 FPS</option>
+        </select>
+        <select class="select-pill" id="smQualSelect" title="画面清晰度">
+          <option value="95">画质：超清 95%</option>
+          <option value="88" selected>画质：高清 88%</option>
+          <option value="78">画质：均衡 78%</option>
+          <option value="65">画质：极速 65%</option>
+        </select>
+        <div class="spacer"></div>
+        <button class="btn" id="btnSmHud" title="显示或隐藏性能仪表盘">仪表盘</button>
+        <button class="btn" id="btnSmRotate" title="顺时针旋转 90°">旋转</button>
+        <button class="btn" id="btnSmPause" title="暂停/恢复画面">暂停</button>
+        <button class="btn btn-primary" id="btnSmSnapshot" title="保存当前高清截屏">截屏</button>
+        <button class="btn" id="btnSmFullscreen" title="全屏显示">全屏</button>
+        <button class="btn" id="btnSmClose" title="关闭 (Esc)">关闭</button>
+      </div>
+      <div class="screen-stage" id="screenStage">
+        <div class="screen-hud" id="screenHud">
+          <span class="k">状态</span><span class="v ok" id="hudStatus">连接中</span>
+          <span class="k">分辨率</span><span class="v" id="hudRes">—</span>
+          <span class="k">实测帧率</span><span class="v ok" id="hudFps">—</span>
+          <span class="k">传输速度</span><span class="v" id="hudSpeed">—</span>
+          <span class="k">单帧/编码</span><span class="v" id="hudFrame">—</span>
+          <span class="k">累计流量</span><span class="v" id="hudTotal">—</span>
+        </div>
+        <div class="screen-wait" id="screenWaitBox">
+          <svg style="width:52px;height:52px;color:#60a5fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <div style="font-size:17px;font-weight:700;">等待手机开启「实时屏幕共享」</div>
+          <div style="font-size:13px;color:#94a3b8;line-height:1.55;">
+            请在手机 Folio「局域网快传」页面点击<b>「开启实时屏幕共享」</b>并允许录屏权限，授权后此处将自动开始高清实时投屏。
+          </div>
+        </div>
+        <img id="screenStreamImg" alt="手机实时屏幕画面" style="display:none;" />
+      </div>
+      <div class="screen-footer">
+        <span id="smFooterLeft">支持实时热切换分辨率 / 帧率 / 画质，无需重新授权</span>
+        <span id="smFooterRight">观看连接数：0</span>
       </div>
     </div>
   </div>
@@ -2113,6 +2233,183 @@
     applyImageTransform();
   });
   window.addEventListener('mouseup', () => { lbDrag.active = false; });
+
+  // --- Live Phone Screen Mirror Theater ---
+  const sm = {
+    open: false,
+    paused: false,
+    streaming: false,
+    hudVisible: true,
+    rotationDeg: 0,
+    pollTimer: null
+  };
+
+  function fmtThroughput(bytesPerSec) {
+    if (!bytesPerSec || bytesPerSec <= 0) return '0 KB/s (0 Mbps)';
+    const mbps = (bytesPerSec * 8 / 1000000).toFixed(1);
+    if (bytesPerSec >= 1048576) return `${(bytesPerSec / 1048576).toFixed(2)} MB/s (${mbps} Mbps)`;
+    return `${(bytesPerSec / 1024).toFixed(0)} KB/s (${mbps} Mbps)`;
+  }
+
+  function applyScreenRotation() {
+    const img = $('screenStreamImg');
+    if (sm.rotationDeg === 0) {
+      img.style.transform = '';
+    } else {
+      img.style.transform = `rotate(${sm.rotationDeg}deg)`;
+    }
+  }
+
+  function startScreenStreamImg() {
+    if (sm.paused) return;
+    const img = $('screenStreamImg');
+    $('screenWaitBox').style.display = 'none';
+    img.style.display = 'block';
+    img.src = '/api/screen/stream?t=' + Date.now();
+    sm.streaming = true;
+  }
+
+  function stopScreenStreamImg() {
+    const img = $('screenStreamImg');
+    img.src = '';
+    sm.streaming = false;
+  }
+
+  async function pollScreenStats() {
+    try {
+      const res = await fetch('/api/screen/stats', { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = await res.json();
+      const on = !!d.isSharing;
+      $('screenLiveDot').classList.toggle('on', on);
+      $('smModalDot').classList.toggle('on', on);
+
+      if (!sm.open) return;
+
+      if (d.resolution && $('smResSelect').value !== d.resolution && document.activeElement !== $('smResSelect')) {
+        $('smResSelect').value = d.resolution;
+      }
+      if (d.targetFps && String(d.targetFps) !== $('smFpsSelect').value && document.activeElement !== $('smFpsSelect')) {
+        $('smFpsSelect').value = String(d.targetFps);
+      }
+      if (d.quality && String(d.quality) !== $('smQualSelect').value && document.activeElement !== $('smQualSelect')) {
+        $('smQualSelect').value = String(d.quality);
+      }
+
+      if (on) {
+        $('hudStatus').textContent = sm.paused ? '已暂停' : '实时投屏中';
+        $('hudStatus').className = sm.paused ? 'v' : 'v ok';
+        $('hudRes').textContent = (d.width && d.height) ? `${d.width} × ${d.height}` : '—';
+        $('hudFps').textContent = `${Number(d.actualFps || 0).toFixed(1)} / ${d.targetFps || 30} FPS`;
+        $('hudSpeed').textContent = fmtThroughput(d.bitrateBps || 0);
+        $('hudFrame').textContent = `${fmtSize(d.lastFrameBytes || 0)} · ${d.lastEncodeMs || 0} ms`;
+        $('hudTotal').textContent = fmtSize(d.totalBytesSent || 0);
+        $('smFooterRight').textContent = `观看连接数：${d.viewerCount || 0} · 画质 ${d.quality || 85}%`;
+        if (!sm.streaming && !sm.paused) {
+          startScreenStreamImg();
+        }
+      } else {
+        $('hudStatus').textContent = '等待手机开启';
+        $('hudStatus').className = 'v';
+        $('hudRes').textContent = '—';
+        $('hudFps').textContent = '0 FPS';
+        $('hudSpeed').textContent = '0 KB/s';
+        $('hudFrame').textContent = '—';
+        $('smFooterRight').textContent = '观看连接数：0';
+        if (sm.streaming) stopScreenStreamImg();
+        $('screenStreamImg').style.display = 'none';
+        $('screenWaitBox').style.display = 'flex';
+      }
+    } catch {}
+  }
+
+  async function pushScreenConfig() {
+    const payload = {
+      resolution: $('smResSelect').value,
+      fps: parseInt($('smFpsSelect').value, 10) || 30,
+      quality: parseInt($('smQualSelect').value, 10) || 88
+    };
+    try {
+      const res = await fetch('/api/screen/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        toast(`已切换：${payload.resolution.toUpperCase()} · ${payload.fps} FPS · 画质 ${payload.quality}%`);
+        pollScreenStats();
+      }
+    } catch {}
+  }
+
+  function openScreenMirrorModal() {
+    sm.open = true;
+    sm.paused = false;
+    $('btnSmPause').textContent = '暂停';
+    $('screenMirrorModal').classList.add('show');
+    pollScreenStats();
+    if (sm.pollTimer) clearInterval(sm.pollTimer);
+    sm.pollTimer = setInterval(pollScreenStats, 1000);
+  }
+
+  function closeScreenMirrorModal() {
+    sm.open = false;
+    stopScreenStreamImg();
+    $('screenMirrorModal').classList.remove('show');
+    if (sm.pollTimer) { clearInterval(sm.pollTimer); sm.pollTimer = null; }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  $('btnOpenScreenMirror').onclick = openScreenMirrorModal;
+  $('btnSmClose').onclick = closeScreenMirrorModal;
+  $('screenMirrorModal').addEventListener('click', e => {
+    if (e.target === $('screenMirrorModal')) closeScreenMirrorModal();
+  });
+  $('smResSelect').onchange = pushScreenConfig;
+  $('smFpsSelect').onchange = pushScreenConfig;
+  $('smQualSelect').onchange = pushScreenConfig;
+  $('btnSmHud').onclick = () => {
+    sm.hudVisible = !sm.hudVisible;
+    $('screenHud').classList.toggle('hidden', !sm.hudVisible);
+  };
+  $('btnSmRotate').onclick = () => {
+    sm.rotationDeg = (sm.rotationDeg + 90) % 360;
+    applyScreenRotation();
+  };
+  $('btnSmPause').onclick = () => {
+    sm.paused = !sm.paused;
+    $('btnSmPause').textContent = sm.paused ? '恢复' : '暂停';
+    if (sm.paused) stopScreenStreamImg();
+    else startScreenStreamImg();
+    pollScreenStats();
+  };
+  $('btnSmSnapshot').onclick = () => {
+    const a = document.createElement('a');
+    a.href = '/api/screen/snapshot?t=' + Date.now();
+    a.download = `Folio_Screen_${Date.now()}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('已保存高清手机截屏');
+  };
+  $('btnSmFullscreen').onclick = () => {
+    const box = $('screenMirrorBox');
+    if (!document.fullscreenElement) {
+      box.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && sm.open) {
+      e.preventDefault();
+      closeScreenMirrorModal();
+    }
+  });
+  // Periodic subtle status check for the topbar live screen indicator
+  setInterval(() => { if (!sm.open && !$('pinModal').classList.contains('show')) pollScreenStats(); }, 4000);
 
   init();
 })();

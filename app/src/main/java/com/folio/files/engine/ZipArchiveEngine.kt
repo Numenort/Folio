@@ -32,7 +32,8 @@ data class ZipVirtualItem(
     val compressedSize: Long,
     val lastModified: Long,
     val extension: String = PathRouter.extensionOf(name, isDirectory),
-    val category: FileCategory = FileCategory.from(extension, isDirectory)
+    val category: FileCategory = FileCategory.from(extension, isDirectory),
+    val isEncrypted: Boolean = false
 ) {
     val isImage: Boolean get() = category == FileCategory.IMAGE
     val isPdf: Boolean get() = category == FileCategory.PDF
@@ -45,7 +46,8 @@ data class ZipArchiveIndex(
     val allEntries: List<ZipVirtualItem>,
     val totalUncompressedBytes: Long,
     val totalFileCount: Int,
-    val formatLabel: String = "ZIP"
+    val formatLabel: String = "ZIP",
+    val isEncrypted: Boolean = false
 )
 
 /**
@@ -441,6 +443,27 @@ object ZipArchiveEngine {
      * Compresses [sourceNodes] into a standard UTF-8 ZIP archive at [outputZipFile].
      */
     suspend fun compressToZip(
+        engine: UnifiedFileEngine,
+        sourceNodes: List<FileNode>,
+        outputZipFile: File,
+        password: String? = null,
+        encryptionMode: ZipEncryptionMode = ZipEncryptionMode.NONE,
+        onProgress: ((packedFiles: Int, currentName: String) -> Unit)? = null
+    ): Result<File> {
+        if (!password.isNullOrEmpty() && encryptionMode != ZipEncryptionMode.NONE) {
+            return EncryptedZipCodec.createEncryptedZip(
+                engine = engine,
+                sourceNodes = sourceNodes,
+                outputZipFile = outputZipFile,
+                password = password,
+                mode = encryptionMode,
+                onProgress = onProgress
+            )
+        }
+        return compressToPlainZip(engine, sourceNodes, outputZipFile, onProgress)
+    }
+
+    private suspend fun compressToPlainZip(
         engine: UnifiedFileEngine,
         sourceNodes: List<FileNode>,
         outputZipFile: File,

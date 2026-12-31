@@ -2,6 +2,7 @@ package com.folio.files
 
 import android.Manifest
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -45,9 +46,11 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.ui.components.AnalyticsSubTab
 import com.folio.files.ui.components.AnalyticsTabStrip
 import com.folio.files.ui.components.AppSafPickerSheet
+import com.folio.files.ui.components.ArchivePasswordDialog
 import com.folio.files.ui.components.BatchRenameSheet
 import com.folio.files.ui.components.ChangelogDialog
 import com.folio.files.ui.components.ClipboardFloatingPill
+import com.folio.files.ui.components.CompressZipOptionsDialog
 import com.folio.files.ui.components.ContentSearchResultsView
 import com.folio.files.ui.components.CreateActionFab
 import com.folio.files.ui.components.CreateNewMenuSheet
@@ -55,6 +58,9 @@ import com.folio.files.ui.components.DeleteConfirmDialog
 import com.folio.files.ui.components.DuplicateFilesView
 import com.folio.files.ui.components.FileInspectorSheet
 import com.folio.files.ui.components.FileListContent
+import com.folio.files.ui.components.FolderDiffOverlay
+import com.folio.files.ui.components.ImageCompressSheet
+import com.folio.files.ui.components.ImagesToPdfSheet
 import com.folio.files.ui.components.ItemContextMenuSheet
 import com.folio.files.ui.components.LanTransferOverlay
 import com.folio.files.ui.components.LargeFilesView
@@ -71,10 +77,12 @@ import com.folio.files.ui.components.SplitPaneView
 import com.folio.files.ui.components.StorageDonutView
 import com.folio.files.ui.components.TagPickerBottomSheet
 import com.folio.files.ui.components.TaggedFilesScreen
+import com.folio.files.ui.components.TextDiffOverlay
 import com.folio.files.ui.components.TextInputDialog
 import com.folio.files.ui.components.TopBrowserBar
 import com.folio.files.ui.components.TrashScreen
 import com.folio.files.ui.components.VaultScreen
+import com.folio.files.ui.components.VideoTrimSheet
 import com.folio.files.ui.components.ZipBrowserOverlay
 import com.folio.files.vault.VaultEntry
 import com.folio.files.ui.theme.FolioTheme
@@ -99,6 +107,15 @@ class MainActivity : ComponentActivity() {
         val uri: Uri? = result.data?.data
         if (result.resultCode == RESULT_OK && uri != null) {
             viewModel.onSafTreeGranted(uri)
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            viewModel.startScreenMirror(result.resultCode, data)
         }
     }
 
@@ -128,7 +145,8 @@ class MainActivity : ComponentActivity() {
                     currentRefreshRateHz = currentRefreshRateHz,
                     maxRefreshRateHz = maxRefreshRateHz,
                     onRequestAllFilesPermission = ::launchAllFilesPermissionSettings,
-                    onLaunchSafTreePicker = ::launchSafTreePicker
+                    onLaunchSafTreePicker = ::launchSafTreePicker,
+                    onLaunchScreenCapture = ::launchScreenCapturePrompt
                 )
             }
         }
@@ -224,6 +242,11 @@ class MainActivity : ComponentActivity() {
         val intent = viewModel.buildSafIntentForPath(targetPath)
         runCatching { safTreeLauncher.launch(intent) }
     }
+
+    private fun launchScreenCapturePrompt() {
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        runCatching { screenCaptureLauncher.launch(mpm.createScreenCaptureIntent()) }
+    }
 }
 
 @Composable
@@ -232,7 +255,8 @@ private fun FolioBrowserScreen(
     currentRefreshRateHz: Int,
     maxRefreshRateHz: Int,
     onRequestAllFilesPermission: () -> Unit,
-    onLaunchSafTreePicker: (String) -> Unit
+    onLaunchSafTreePicker: (String) -> Unit,
+    onLaunchScreenCapture: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -258,6 +282,9 @@ private fun FolioBrowserScreen(
     var vaultDeleteTargets by remember { mutableStateOf<List<VaultEntry>?>(null) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var compressTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var imageCompressTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var pdfImageTargets by remember { mutableStateOf<List<FileNode>?>(null) }
+    var videoTrimTarget by remember { mutableStateOf<FileNode?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { msg ->
@@ -301,6 +328,8 @@ private fun FolioBrowserScreen(
 
     val canHandleBack = drawerState.isOpen ||
         state.previewState !is PreviewModalState.None ||
+        state.textDiffState != null ||
+        state.folderDiffState != null ||
         state.showLanTransferOverlay ||
         state.zipBrowserState != null ||
         state.inspectorState != null ||
@@ -518,6 +547,7 @@ private fun FolioBrowserScreen(
                             onMoveBottomToTop = { viewModel.transferAcrossSplitPanes(SplitPaneSide.BOTTOM, TransferOpType.MOVE) },
                             onSwapPanes = viewModel::swapSplitPanes,
                             onSyncBottomToTop = viewModel::syncSecondaryToPrimary,
+                            onOpenFolderDiff = { viewModel.openFolderDiff(recursive = false) },
                             onCloseSplitMode = { viewModel.setSplitPaneMode(false) }
                         )
                     } else if (activeTag != null) {
@@ -670,9 +700,17 @@ private fun FolioBrowserScreen(
                     }
 
                     if (!state.isSplitPaneMode) {
+                        val selectedNodes = remember(state.selectedPaths, state.items) {
+                            if (state.selectedPaths.isEmpty()) emptyList()
+                            else state.items.filter { it.path in state.selectedPaths }
+                        }
+                        val canImageTools = selectedNodes.isNotEmpty() && selectedNodes.all { it.isImage }
+                        val canTextDiff = selectedNodes.size == 2 && selectedNodes.all { it.isTextPreviewable }
                         SelectionActionDock(
                             selectedCount = state.selectedPaths.size,
                             canRenameSingle = state.selectedPaths.size == 1,
+                            canImageTools = canImageTools,
+                            canTextDiff = canTextDiff,
                             isRangePickMode = state.isRangePickMode,
                             onRangeSelect = viewModel::triggerRangeSelectButton,
                             onInvertSelection = viewModel::invertSelection,
@@ -684,6 +722,15 @@ private fun FolioBrowserScreen(
                             onEditTags = { tagTargets = viewModel.getSelectedNodes() },
                             onRename = { renameTarget = viewModel.getSelectedNodes().firstOrNull() },
                             onBatchRename = { batchRenameTargets = viewModel.getSelectedNodes() },
+                            onCompressImages = { imageCompressTargets = viewModel.getSelectedNodes() },
+                            onImagesToPdf = { pdfImageTargets = viewModel.getSelectedNodes() },
+                            onCompareTextFiles = {
+                                val pair = viewModel.getSelectedNodes()
+                                if (pair.size == 2) {
+                                    viewModel.clearSelection()
+                                    viewModel.openTextDiff(pair[0], pair[1])
+                                }
+                            },
                             onDelete = { deleteTargets = viewModel.getSelectedNodes() },
                             onShare = viewModel::shareSelected,
                             onInspect = { viewModel.getSelectedNodes().firstOrNull()?.let(viewModel::openInspector) },
@@ -728,6 +775,7 @@ private fun FolioBrowserScreen(
             LanTransferOverlay(
                 visible = state.showLanTransferOverlay,
                 serverState = state.lanServerState,
+                screenMirrorStats = state.screenMirrorStats,
                 currentFolderPath = state.currentPath,
                 currentFolderLabel = state.breadcrumbs.lastOrNull()?.label ?: "当前目录",
                 primaryRootPath = primaryRootPath,
@@ -746,7 +794,28 @@ private fun FolioBrowserScreen(
                 onSelectIdleTimeout = viewModel::setLanIdleTimeoutMinutes,
                 onKickClient = viewModel::kickLanClient,
                 onSendClipboard = viewModel::setLanClipboard,
+                onRequestStartScreenMirror = onLaunchScreenCapture,
+                onStopScreenMirror = viewModel::stopScreenMirror,
+                onUpdateScreenMirrorConfig = viewModel::updateScreenMirrorConfig,
                 onCopiedToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
+
+            // Dual-Pane Folder Diff & Incremental Sync Overlay
+            FolderDiffOverlay(
+                state = state.folderDiffState,
+                topLabel = state.breadcrumbs.lastOrNull()?.label ?: "上栏",
+                bottomLabel = state.secondaryPane.breadcrumbs.lastOrNull()?.label ?: "下栏",
+                onClose = viewModel::closeFolderDiff,
+                onToggleRecursive = viewModel::toggleFolderDiffRecursive,
+                onRefresh = viewModel::refreshFolderDiff,
+                onOpenTextDiff = viewModel::openTextDiff,
+                onSync = viewModel::executeFolderSync
+            )
+
+            // Line-Level Text Diff Overlay (above FolderDiff so clicking "对比" opens smoothly on top)
+            TextDiffOverlay(
+                state = state.textDiffState,
+                onClose = viewModel::closeTextDiff
             )
 
             // Zero-residue ZIP Archive Browser overlay (under QuickLook so in-ZIP images/text/PDF preview on top)
@@ -850,6 +919,10 @@ private fun FolioBrowserScreen(
             onExtractZip = { viewModel.extractZipNodeDirect(node) },
             onCompressZip = { compressTargets = listOf(node) },
             onInspectExif = { viewModel.openPhotoExif(node) },
+            onCompressImage = { imageCompressTargets = listOf(node) },
+            onImageToPdf = { pdfImageTargets = listOf(node) },
+            onTrimVideo = { videoTrimTarget = node },
+            onExtractVideoAudio = { viewModel.extractAudioFromVideoNode(node) },
             onMoveToVault = { viewModel.moveNodesToVault(listOf(node)) },
             onEditTags = { tagTargets = listOf(node) },
             onCopy = {
@@ -922,16 +995,58 @@ private fun FolioBrowserScreen(
             } else {
                 "Folio_打包_${targets.size}项.zip"
             }
-            TextInputDialog(
-                title = "打包为 ZIP 压缩包",
-                initialValue = defaultZipName,
-                placeholder = "输入压缩包名称（如 backup.zip）",
-                confirmLabel = "开始打包",
-                selectStemBeforeExtension = true,
-                onConfirm = { archiveName -> viewModel.compressNodesToZip(targets, archiveName) },
+            CompressZipOptionsDialog(
+                defaultArchiveName = defaultZipName,
+                itemCount = targets.size,
+                onConfirm = { archiveName, pwd, encMode ->
+                    viewModel.compressNodesToZip(targets, archiveName, password = pwd, encryptionMode = encMode)
+                },
                 onDismiss = { compressTargets = null }
             )
         }
+    }
+
+    state.pendingArchivePasswordPrompt?.let { prompt ->
+        ArchivePasswordDialog(
+            archiveName = prompt.archiveName,
+            errorMessage = prompt.error,
+            onConfirm = viewModel::submitArchivePassword,
+            onDismiss = viewModel::dismissArchivePasswordPrompt
+        )
+    }
+
+    imageCompressTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            ImageCompressSheet(
+                targets = targets,
+                onConfirm = { format, quality, maxEdge ->
+                    viewModel.compressImages(targets, format, quality, maxEdge)
+                },
+                onDismiss = { imageCompressTargets = null }
+            )
+        }
+    }
+
+    pdfImageTargets?.let { targets ->
+        if (targets.isNotEmpty()) {
+            ImagesToPdfSheet(
+                targets = targets,
+                onConfirm = { ordered, fileName, fitMode ->
+                    viewModel.buildPdfFromImages(ordered, fileName, fitMode)
+                },
+                onDismiss = { pdfImageTargets = null }
+            )
+        }
+    }
+
+    videoTrimTarget?.let { node ->
+        VideoTrimSheet(
+            node = node,
+            onConfirmTrim = { startMs, endMs, outName ->
+                viewModel.trimVideoNode(node, startMs, endMs, outName)
+            },
+            onDismiss = { videoTrimTarget = null }
+        )
     }
 
     deleteTargets?.let { targets ->

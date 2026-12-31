@@ -18,6 +18,17 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 18,
+            versionName = "1.9.0",
+            title = "加密压缩包 · 双栏差异同步 & Diff · 轻量媒体工具 · 局域网实时屏幕",
+            highlights = listOf(
+                "加密压缩包全链路支持：纯原生硬件加速实现 WinZip AES-256 与传统 ZipCrypto 加密打包与解压，并支持带密码的 7z（含文件名加密）与 RAR4 免解压浏览及解压，遇加密包自动弹出密码框",
+                "双栏文件夹差异对比 & 文本行级 Diff：上下双栏分屏一键比对两目录（支持递归子目录），清晰标出仅上栏/仅下栏/较新版本并支持一键上→下、下→上或双向增量同步；双选任意两个文本/代码文件或点击差异条目即可打开高速 Myers 行级对比（红删绿增 + 折叠相同上下文）",
+                "轻量原生媒体工具箱：4 路并发批量图片压缩/转格式（JPG / WebP / PNG + 缩放）、多图自定义排序一键合成 PDF、视频零重编码无损秒裁片段（MediaExtractor + MediaMuxer）及一键无损提取 M4A/WebM 纯音频",
+                "局域网快传新增「实时屏幕共享」：基于 Android 14/15 合规 MediaProjection 零 GC 流水线，电脑浏览器点「实时屏幕」即可高清查看手机画面，支持实时热切换分辨率（原画 / 1080p / 720p / 540p）、帧率（15 / 30 / 60 FPS）与画质（65%–95%），内置实时 FPS / 传输速度 (MB/s & Mbps) / 单帧延迟仪表盘、一键截屏、旋转与全屏"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 17,
             versionName = "1.8.2",
             title = "极速混合流式搜索 · 一键定位所在文件夹",

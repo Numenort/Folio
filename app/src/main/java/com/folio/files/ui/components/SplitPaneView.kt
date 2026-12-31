@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -102,6 +103,7 @@ fun SplitPaneView(
     onMoveBottomToTop: () -> Unit,
     onSwapPanes: () -> Unit,
     onSyncBottomToTop: () -> Unit,
+    onOpenFolderDiff: () -> Unit = {},
     onCloseSplitMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -197,13 +199,14 @@ fun SplitPaneView(
                     }
                     else -> {
                         Text(
-                            text = "双栏分屏（长按选中后可一键跨栏传）",
+                            text = "双栏分屏",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        BridgeActionPill(Icons.Rounded.CompareArrows, "差异对比", palette.accent, onOpenFolderDiff)
                         BridgeActionPill(Icons.Rounded.SwapVert, "互换", palette.textSecondary, onSwapPanes)
                         BridgeActionPill(Icons.Rounded.Sync, "同步", palette.textSecondary, onSyncBottomToTop)
                         IconButton(onClick = onCloseSplitMode, modifier = Modifier.size(28.dp)) {

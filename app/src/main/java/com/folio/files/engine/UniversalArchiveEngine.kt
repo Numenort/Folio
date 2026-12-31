@@ -5,6 +5,7 @@ import com.github.junrar.exception.UnsupportedRarV5Exception
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.apache.commons.compress.PasswordRequiredException
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
@@ -76,16 +77,17 @@ object UniversalArchiveEngine {
         }
     }
 
-    suspend fun indexArchive(file: File): Result<ZipArchiveIndex> = withContext(Dispatchers.IO) {
+    suspend fun indexArchive(file: File, password: String? = null): Result<ZipArchiveIndex> = withContext(Dispatchers.IO) {
         val fmt = detectFormat(file.name, file)
             ?: return@withContext Result.failure(IllegalArgumentException("不支持的压缩包格式: ${file.name}"))
 
         when (fmt) {
-            ArchiveFormat.ZIP -> ZipArchiveEngine.indexArchive(file).map { it.copy(formatLabel = "ZIP") }
-            ArchiveFormat.SEVEN_Z -> index7z(file)
+            ArchiveFormat.ZIP -> EncryptedZipCodec.indexZip(file)
+                .recoverCatching { ZipArchiveEngine.indexArchive(file).getOrThrow().copy(formatLabel = "ZIP") }
+            ArchiveFormat.SEVEN_Z -> index7z(file, password)
             ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ -> indexTar(file, fmt)
             ArchiveFormat.GZIP -> indexSingleGzip(file)
-            ArchiveFormat.RAR -> indexRar4(file)
+            ArchiveFormat.RAR -> indexRar4(file, password)
             ArchiveFormat.RAR5 -> indexRar5(file)
         }
     }
@@ -98,18 +100,25 @@ object UniversalArchiveEngine {
         file: File,
         charsetName: String,
         entryPath: String,
-        maxBytes: Int = 12 * 1024 * 1024
+        maxBytes: Int = 12 * 1024 * 1024,
+        password: String? = null
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         val fmt = detectFormat(file.name, file)
             ?: return@withContext Result.failure(IllegalArgumentException("不支持的压缩包格式"))
 
         when (fmt) {
-            ArchiveFormat.ZIP -> ZipArchiveEngine.readEntryBytesInMemory(file, charsetName, entryPath, maxBytes)
-            ArchiveFormat.SEVEN_Z -> read7zEntryBytes(file, entryPath, maxBytes)
+            ArchiveFormat.ZIP -> {
+                if (!password.isNullOrEmpty() || isZipEncrypted(file)) {
+                    EncryptedZipCodec.readEntryBytesInMemory(file, entryPath, password, charsetName, maxBytes)
+                } else {
+                    ZipArchiveEngine.readEntryBytesInMemory(file, charsetName, entryPath, maxBytes)
+                }
+            }
+            ArchiveFormat.SEVEN_Z -> read7zEntryBytes(file, entryPath, maxBytes, password)
             ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
                 readTarEntryBytes(file, fmt, entryPath, maxBytes)
             ArchiveFormat.GZIP -> readSingleGzipBytes(file, maxBytes)
-            ArchiveFormat.RAR -> readRar4EntryBytes(file, entryPath, maxBytes)
+            ArchiveFormat.RAR -> readRar4EntryBytes(file, entryPath, maxBytes, password)
             ArchiveFormat.RAR5 -> readRar5StoredEntryBytes(file, entryPath, maxBytes)
         }
     }
@@ -118,14 +127,15 @@ object UniversalArchiveEngine {
         file: File,
         charsetName: String,
         entryPath: String,
-        maxBytes: Int = 256 * 1024
+        maxBytes: Int = 256 * 1024,
+        password: String? = null
     ): Result<TextChunk> = withContext(Dispatchers.IO) {
         val fmt = detectFormat(file.name, file)
             ?: return@withContext Result.failure(IllegalArgumentException("不支持的压缩包格式"))
-        if (fmt == ArchiveFormat.ZIP) {
+        if (fmt == ArchiveFormat.ZIP && password.isNullOrEmpty() && !isZipEncrypted(file)) {
             return@withContext ZipArchiveEngine.readEntryTextInMemory(file, charsetName, entryPath, maxBytes)
         }
-        readEntryBytesInMemory(file, charsetName, entryPath, maxBytes).map { bytes ->
+        readEntryBytesInMemory(file, charsetName, entryPath, maxBytes, password).map { bytes ->
             TextChunk(
                 text = ZipArchiveEngine.decodeTextAutoUtf8OrGbk(bytes),
                 nextOffset = bytes.size.toLong(),
@@ -139,11 +149,12 @@ object UniversalArchiveEngine {
         file: File,
         charsetName: String,
         entryPath: String,
-        ephemeralDir: File
+        ephemeralDir: File,
+        password: String? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         val fmt = detectFormat(file.name, file)
             ?: return@withContext Result.failure(IllegalArgumentException("不支持的压缩包格式"))
-        if (fmt == ArchiveFormat.ZIP) {
+        if (fmt == ArchiveFormat.ZIP && password.isNullOrEmpty() && !isZipEncrypted(file)) {
             return@withContext ZipArchiveEngine.extractSingleEntryEphemeral(file, charsetName, entryPath, ephemeralDir)
         }
         runCatching {
@@ -151,7 +162,7 @@ object UniversalArchiveEngine {
             val norm = ZipArchiveEngine.normalizeEntryPath(entryPath)
             val safeName = "${norm.hashCode().toUInt()}_${norm.substringAfterLast('/')}"
             val outFile = File(ephemeralDir, safeName)
-            val bytes = readEntryBytesInMemory(file, charsetName, entryPath, maxBytes = 64 * 1024 * 1024).getOrThrow()
+            val bytes = readEntryBytesInMemory(file, charsetName, entryPath, maxBytes = 64 * 1024 * 1024, password = password).getOrThrow()
             outFile.writeBytes(bytes)
             outFile
         }
@@ -162,29 +173,59 @@ object UniversalArchiveEngine {
         destDir: File,
         charsetName: String? = null,
         onlyEntryPrefixes: Set<String>? = null,
+        password: String? = null,
         onProgress: ((extractedFiles: Int, currentName: String) -> Unit)? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         val fmt = detectFormat(file.name, file)
             ?: return@withContext Result.failure(IllegalArgumentException("不支持的压缩包格式: ${file.name}"))
 
         when (fmt) {
-            ArchiveFormat.ZIP -> ZipArchiveEngine.extractArchive(file, destDir, charsetName, onlyEntryPrefixes, onProgress)
-            ArchiveFormat.SEVEN_Z -> extract7z(file, destDir, onlyEntryPrefixes, onProgress)
+            ArchiveFormat.ZIP -> {
+                if (!password.isNullOrEmpty() || isZipEncrypted(file)) {
+                    EncryptedZipCodec.extractZip(file, destDir, password, charsetName, onlyEntryPrefixes, onProgress)
+                } else {
+                    ZipArchiveEngine.extractArchive(file, destDir, charsetName, onlyEntryPrefixes, onProgress)
+                }
+            }
+            ArchiveFormat.SEVEN_Z -> extract7z(file, destDir, onlyEntryPrefixes, password, onProgress)
             ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
                 extractTar(file, fmt, destDir, onlyEntryPrefixes, onProgress)
             ArchiveFormat.GZIP -> extractSingleGzip(file, destDir, onProgress)
-            ArchiveFormat.RAR -> extractRar4(file, destDir, onlyEntryPrefixes, onProgress)
+            ArchiveFormat.RAR -> extractRar4(file, destDir, onlyEntryPrefixes, password, onProgress)
             ArchiveFormat.RAR5 -> extractRar5Stored(file, destDir, onlyEntryPrefixes, onProgress)
         }
     }
 
-    // --- 7Z ---
+    private fun isZipEncrypted(file: File): Boolean {
+        return runCatching { EncryptedZipCodec.parseCentralDirectory(file).hasEncryptedEntries }.getOrDefault(false)
+    }
 
-    private suspend fun index7z(file: File): Result<ZipArchiveIndex> = runCatching {
+    // --- 7Z (with full AES-256 password support) ---
+
+    private fun openSevenZ(file: File, password: String?): SevenZFile {
+        return try {
+            val builder = SevenZFile.builder().setFile(file)
+            if (!password.isNullOrEmpty()) {
+                builder.setPassword(password.toCharArray())
+            }
+            builder.get()
+        } catch (ex: PasswordRequiredException) {
+            throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+        } catch (ex: IOException) {
+            val msg = ex.message.orEmpty().lowercase()
+            if (msg.contains("password") || msg.contains("corrupted") || msg.contains("crc") || msg.contains("padding")) {
+                throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+            }
+            throw ex
+        }
+    }
+
+    private suspend fun index7z(file: File, password: String?): Result<ZipArchiveIndex> = runCatching {
         val items = ArrayList<ZipVirtualItem>(64)
         var totalBytes = 0L
         var fileCount = 0
-        SevenZFile.builder().setFile(file).get().use { sz ->
+        var anyEncrypted = !password.isNullOrEmpty()
+        openSevenZ(file, password).use { sz ->
             for (entry in sz.entries) {
                 coroutineContext.ensureActive()
                 val norm = ZipArchiveEngine.normalizeEntryPath(entry.name.orEmpty())
@@ -195,6 +236,10 @@ object UniversalArchiveEngine {
                     totalBytes += size
                     fileCount++
                 }
+                val entryEncrypted = entry.contentMethods?.any {
+                    it.method?.name?.contains("AES", ignoreCase = true) == true
+                } == true
+                if (entryEncrypted) anyEncrypted = true
                 val mtime = if (entry.hasLastModifiedDate) entry.lastModifiedDate.time else 0L
                 items.add(
                     ZipVirtualItem(
@@ -203,7 +248,8 @@ object UniversalArchiveEngine {
                         isDirectory = isDir,
                         uncompressedSize = if (isDir) -1L else size,
                         compressedSize = 0L,
-                        lastModified = mtime
+                        lastModified = mtime,
+                        isEncrypted = entryEncrypted
                     )
                 )
             }
@@ -214,32 +260,49 @@ object UniversalArchiveEngine {
             allEntries = items,
             totalUncompressedBytes = totalBytes,
             totalFileCount = fileCount,
-            formatLabel = ArchiveFormat.SEVEN_Z.label
+            formatLabel = if (anyEncrypted) "7Z (加密)" else ArchiveFormat.SEVEN_Z.label,
+            isEncrypted = anyEncrypted
         )
     }
 
-    private suspend fun read7zEntryBytes(file: File, entryPath: String, maxBytes: Int): Result<ByteArray> = runCatching {
+    private suspend fun read7zEntryBytes(
+        file: File,
+        entryPath: String,
+        maxBytes: Int,
+        password: String?
+    ): Result<ByteArray> = runCatching {
         val targetNorm = ZipArchiveEngine.normalizeEntryPath(entryPath)
-        SevenZFile.builder().setFile(file).get().use { sz ->
-            while (true) {
-                coroutineContext.ensureActive()
-                val entry = sz.nextEntry ?: break
-                if (entry.isDirectory) continue
-                if (ZipArchiveEngine.normalizeEntryPath(entry.name.orEmpty()) == targetNorm) {
-                    val out = ByteArrayOutputStream(minOf(entry.size.coerceAtLeast(1024L), maxBytes.toLong()).toInt())
-                    val buf = ByteArray(64 * 1024)
-                    var rem = maxBytes
-                    while (rem > 0) {
-                        coroutineContext.ensureActive()
-                        val n = sz.read(buf, 0, minOf(buf.size, rem))
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        rem -= n
+        try {
+            openSevenZ(file, password).use { sz ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val entry = sz.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    if (ZipArchiveEngine.normalizeEntryPath(entry.name.orEmpty()) == targetNorm) {
+                        val out = ByteArrayOutputStream(minOf(entry.size.coerceAtLeast(1024L), maxBytes.toLong()).toInt())
+                        val buf = ByteArray(64 * 1024)
+                        var rem = maxBytes
+                        while (rem > 0) {
+                            coroutineContext.ensureActive()
+                            val n = sz.read(buf, 0, minOf(buf.size, rem))
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            rem -= n
+                        }
+                        return@runCatching out.toByteArray()
                     }
-                    return@runCatching out.toByteArray()
                 }
+                throw IOException("7z 压缩包中找不到条目: $entryPath")
             }
-            throw IOException("7z 压缩包中找不到条目: $entryPath")
+        } catch (ex: PasswordRequiredException) {
+            throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+        } catch (ex: IOException) {
+            if (ex is ArchivePasswordRequiredException) throw ex
+            val msg = ex.message.orEmpty().lowercase()
+            if (msg.contains("password") || msg.contains("crc") || msg.contains("corrupted")) {
+                throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+            }
+            throw ex
         }
     }
 
@@ -247,40 +310,57 @@ object UniversalArchiveEngine {
         file: File,
         destDir: File,
         onlyPrefixes: Set<String>?,
+        password: String?,
         onProgress: ((Int, String) -> Unit)?
     ): Result<Int> = runCatching {
         destDir.mkdirs()
         val canonicalDest = destDir.canonicalPath
         var count = 0
         val buf = ByteArray(128 * 1024)
-        SevenZFile.builder().setFile(file).get().use { sz ->
-            while (true) {
-                coroutineContext.ensureActive()
-                val entry = sz.nextEntry ?: break
-                val rawName = entry.name.orEmpty()
-                val target = resolveSafeExtractTarget(rawName, destDir, canonicalDest) ?: continue
-                val norm = ZipArchiveEngine.normalizeEntryPath(rawName)
-                if (!matchesPrefixes(norm, onlyPrefixes)) continue
+        try {
+            openSevenZ(file, password).use { sz ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val entry = sz.nextEntry ?: break
+                    val rawName = entry.name.orEmpty()
+                    val target = resolveSafeExtractTarget(rawName, destDir, canonicalDest) ?: continue
+                    val norm = ZipArchiveEngine.normalizeEntryPath(rawName)
+                    if (!matchesPrefixes(norm, onlyPrefixes)) continue
 
-                if (entry.isDirectory) {
-                    target.mkdirs()
-                } else {
-                    target.parentFile?.mkdirs()
-                    BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val n = sz.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
+                    if (entry.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        try {
+                            BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val n = sz.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        } catch (writeEx: Throwable) {
+                            runCatching { target.delete() }
+                            throw writeEx
                         }
+                        if (entry.hasLastModifiedDate) {
+                            runCatching { target.setLastModified(entry.lastModifiedDate.time) }
+                        }
+                        count++
+                        onProgress?.invoke(count, target.name)
                     }
-                    if (entry.hasLastModifiedDate) {
-                        runCatching { target.setLastModified(entry.lastModifiedDate.time) }
-                    }
-                    count++
-                    onProgress?.invoke(count, target.name)
                 }
             }
+        } catch (ex: PasswordRequiredException) {
+            throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+        } catch (ex: IOException) {
+            if (ex is ArchivePasswordRequiredException) throw ex
+            val msg = ex.message.orEmpty().lowercase()
+            if (msg.contains("password") || msg.contains("crc") || msg.contains("corrupted")) {
+                throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+            }
+            throw ex
         }
         count
     }
@@ -449,14 +529,35 @@ object UniversalArchiveEngine {
         1
     }
 
-    // --- RAR4 (junrar) ---
+    // --- RAR4 (junrar with full password decryption) ---
 
-    private suspend fun indexRar4(file: File): Result<ZipArchiveIndex> = runCatching {
+    private fun openRar4(file: File, password: String?): Archive {
+        return try {
+            if (!password.isNullOrEmpty()) Archive(file, password) else Archive(file)
+        } catch (ex: UnsupportedRarV5Exception) {
+            throw ex
+        } catch (ex: Throwable) {
+            val msg = ex.message.orEmpty().lowercase()
+            if (msg.contains("password") || msg.contains("encrypt") || msg.contains("crc") || msg.contains("bad")) {
+                throw ArchivePasswordRequiredException(wrongPassword = !password.isNullOrEmpty())
+            }
+            throw ex
+        }
+    }
+
+    private suspend fun indexRar4(file: File, password: String?): Result<ZipArchiveIndex> = runCatching {
         val items = ArrayList<ZipVirtualItem>(64)
         var totalBytes = 0L
         var fileCount = 0
+        var anyEncrypted = false
         try {
-            Archive(file).use { archive ->
+            openRar4(file, password).use { archive ->
+                if (archive.isEncrypted || archive.isPasswordProtected) {
+                    anyEncrypted = true
+                }
+                if (archive.mainHeader?.isEncrypted == true && password.isNullOrEmpty()) {
+                    throw ArchivePasswordRequiredException(wrongPassword = false)
+                }
                 for (hdr in archive.fileHeaders) {
                     coroutineContext.ensureActive()
                     val rawName = hdr.fileName.orEmpty()
@@ -464,6 +565,7 @@ object UniversalArchiveEngine {
                     if (norm.isEmpty()) continue
                     val isDir = hdr.isDirectory
                     val size = hdr.fullUnpackSize.coerceAtLeast(0L)
+                    if (hdr.isEncrypted) anyEncrypted = true
                     if (!isDir) {
                         totalBytes += size
                         fileCount++
@@ -475,7 +577,8 @@ object UniversalArchiveEngine {
                             isDirectory = isDir,
                             uncompressedSize = if (isDir) -1L else size,
                             compressedSize = hdr.fullPackSize.coerceAtLeast(0L),
-                            lastModified = hdr.mTime?.time ?: 0L
+                            lastModified = hdr.mTime?.time ?: 0L,
+                            isEncrypted = hdr.isEncrypted
                         )
                     )
                 }
@@ -489,20 +592,35 @@ object UniversalArchiveEngine {
             allEntries = items,
             totalUncompressedBytes = totalBytes,
             totalFileCount = fileCount,
-            formatLabel = ArchiveFormat.RAR.label
+            formatLabel = if (anyEncrypted) "RAR (加密)" else ArchiveFormat.RAR.label,
+            isEncrypted = anyEncrypted
         )
     }
 
-    private suspend fun readRar4EntryBytes(file: File, entryPath: String, maxBytes: Int): Result<ByteArray> = runCatching {
+    private suspend fun readRar4EntryBytes(
+        file: File,
+        entryPath: String,
+        maxBytes: Int,
+        password: String?
+    ): Result<ByteArray> = runCatching {
         val targetNorm = ZipArchiveEngine.normalizeEntryPath(entryPath)
-        Archive(file).use { archive ->
+        openRar4(file, password).use { archive ->
             val hdr = archive.fileHeaders.firstOrNull {
                 !it.isDirectory && ZipArchiveEngine.normalizeEntryPath(it.fileName.orEmpty()) == targetNorm
             } ?: throw IOException("RAR 压缩包中找不到条目: $entryPath")
-            if (hdr.isEncrypted) throw IOException("暂不支持免解压预览加密 RAR 文件")
+            if (hdr.isEncrypted && password.isNullOrEmpty()) {
+                throw ArchivePasswordRequiredException(wrongPassword = false)
+            }
             if (hdr.fullUnpackSize > maxBytes) throw IOException("条目过大，请先解压后再查看")
             val out = ByteArrayOutputStream(hdr.fullUnpackSize.coerceIn(1024L, maxBytes.toLong()).toInt())
-            archive.extractFile(hdr, out)
+            try {
+                archive.extractFile(hdr, out)
+            } catch (ex: Throwable) {
+                if (hdr.isEncrypted || !password.isNullOrEmpty()) {
+                    throw ArchivePasswordRequiredException(wrongPassword = true)
+                }
+                throw ex
+            }
             out.toByteArray()
         }
     }
@@ -511,26 +629,41 @@ object UniversalArchiveEngine {
         file: File,
         destDir: File,
         onlyPrefixes: Set<String>?,
+        password: String?,
         onProgress: ((Int, String) -> Unit)?
     ): Result<Int> = runCatching {
         destDir.mkdirs()
         val canonicalDest = destDir.canonicalPath
         var count = 0
-        Archive(file).use { archive ->
-            for (hdr in archive.fileHeaders) {
+        openRar4(file, password).use { archive ->
+            if (archive.mainHeader?.isEncrypted == true && password.isNullOrEmpty()) {
+                throw ArchivePasswordRequiredException(wrongPassword = false)
+            }
+            val headers = archive.fileHeaders
+            if (headers.any { it.isEncrypted && !it.isDirectory } && password.isNullOrEmpty()) {
+                throw ArchivePasswordRequiredException(wrongPassword = false)
+            }
+            for (hdr in headers) {
                 coroutineContext.ensureActive()
                 val rawName = hdr.fileName.orEmpty()
                 val target = resolveSafeExtractTarget(rawName, destDir, canonicalDest) ?: continue
                 val norm = ZipArchiveEngine.normalizeEntryPath(rawName)
                 if (!matchesPrefixes(norm, onlyPrefixes)) continue
-                if (hdr.isEncrypted) throw IOException("加密 RAR 暂不支持直接解压")
 
                 if (hdr.isDirectory) {
                     target.mkdirs()
                 } else {
                     target.parentFile?.mkdirs()
-                    BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
-                        archive.extractFile(hdr, out)
+                    try {
+                        BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
+                            archive.extractFile(hdr, out)
+                        }
+                    } catch (ex: Throwable) {
+                        runCatching { target.delete() }
+                        if (hdr.isEncrypted || !password.isNullOrEmpty()) {
+                            throw ArchivePasswordRequiredException(wrongPassword = true)
+                        }
+                        throw ex
                     }
                     hdr.mTime?.let { runCatching { target.setLastModified(it.time) } }
                     count++

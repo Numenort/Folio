@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -29,11 +30,13 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tab
@@ -252,6 +255,10 @@ fun ItemContextMenuSheet(
     onExtractZip: () -> Unit,
     onCompressZip: () -> Unit,
     onInspectExif: () -> Unit = {},
+    onCompressImage: () -> Unit = {},
+    onImageToPdf: () -> Unit = {},
+    onTrimVideo: () -> Unit = {},
+    onExtractVideoAudio: () -> Unit = {},
     onMoveToVault: () -> Unit = {},
     onEditTags: () -> Unit = {},
     onCopy: () -> Unit,
@@ -332,6 +339,20 @@ fun ItemContextMenuSheet(
                 if (node.isImage) {
                     ContextMenuRow(Icons.Rounded.GppMaybe, "照片 EXIF / 抹除定位隐私", palette.textPrimary) {
                         onDismiss(); onInspectExif()
+                    }
+                    ContextMenuRow(Icons.Rounded.Image, "图片压缩 / 转换格式", palette.textPrimary) {
+                        onDismiss(); onCompressImage()
+                    }
+                    ContextMenuRow(Icons.Rounded.PictureAsPdf, "转为 PDF 文档", palette.textPrimary) {
+                        onDismiss(); onImageToPdf()
+                    }
+                }
+                if (node.isVideo) {
+                    ContextMenuRow(Icons.Rounded.ContentCut, "无损截取视频片段", palette.accent) {
+                        onDismiss(); onTrimVideo()
+                    }
+                    ContextMenuRow(Icons.Rounded.AudioFile, "无损提取纯音频（M4A）", palette.textPrimary) {
+                        onDismiss(); onExtractVideoAudio()
                     }
                 }
                 ContextMenuRow(Icons.Rounded.Lock, "移入隐私保险箱（AES-256）", palette.textPrimary) {

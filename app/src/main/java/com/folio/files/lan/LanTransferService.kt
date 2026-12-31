@@ -61,6 +61,8 @@ class LanTransferController(
     }
     private val thumbDecodeSemaphore = Semaphore(3)
 
+    val screenMirror = LanScreenMirrorEngine()
+
     val server: LanWebServer = LanWebServer(
         deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         webHtmlProvider = { cachedHtml },
@@ -68,7 +70,9 @@ class LanTransferController(
         onFilesChanged = { dirPath -> _changedDirs.tryEmit(dirPath) },
         thumbnailProvider = ::generateMediaThumbnail,
         mediaInfoProvider = ::extractMediaInfo,
+        screenMirror = screenMirror,
         onAutoIdleStopped = {
+            stopScreenMirror()
             thumbCache.evictAll()
             runCatching { context.stopService(Intent(context, LanTransferService::class.java)) }
         }
@@ -231,6 +235,20 @@ class LanTransferController(
     }
 
     val state: StateFlow<LanServerState> = server.state
+    val screenMirrorStats: StateFlow<ScreenMirrorStats> = screenMirror.stats
+
+    fun startScreenMirror(resultCode: Int, data: Intent) {
+        ScreenCaptureService.startProjection(context, resultCode, data)
+    }
+
+    fun stopScreenMirror() {
+        screenMirror.stop()
+        ScreenCaptureService.stopProjection(context)
+    }
+
+    fun updateScreenMirrorConfig(resolutionId: String? = null, fps: Int? = null, quality: Int? = null) {
+        screenMirror.updateConfig(resolutionId, fps, quality)
+    }
 
     fun startServer(
         sharedRootPath: String,
@@ -258,6 +276,7 @@ class LanTransferController(
     }
 
     fun stopServer() {
+        stopScreenMirror()
         server.stop()
         thumbCache.evictAll()
         runCatching { context.stopService(Intent(context, LanTransferService::class.java)) }

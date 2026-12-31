@@ -113,6 +113,7 @@ class LanWebServer(
     private val onFilesChanged: (String) -> Unit = {},
     private val thumbnailProvider: ((File, Int) -> ByteArray?)? = null,
     private val mediaInfoProvider: ((File) -> Map<String, Any?>?)? = null,
+    private val screenMirror: LanScreenMirrorEngine? = null,
     private val onAutoIdleStopped: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(LanServerState(pinCode = generatePin()))
@@ -527,6 +528,7 @@ class LanWebServer(
                         put("idleTimeoutMinutes", st.idleTimeoutMinutes)
                         put("freeBytes", runCatching { rootDir.usableSpace }.getOrDefault(0L))
                         put("totalBytes", runCatching { rootDir.totalSpace }.getOrDefault(0L))
+                        put("screenSharing", screenMirror?.isSharing == true)
                         if (authed) {
                             put("clipboardText", st.clipboardText)
                         }
@@ -590,6 +592,10 @@ class LanWebServer(
                 method == "POST" && path == "/api/copy" -> handleMoveOrCopyApi(input, output, headers, clientIp, isMove = false)
                 method == "POST" && path == "/api/save-text" -> handleSaveText(input, output, headers, clientIp)
                 method == "POST" && path == "/api/trash" -> handleTrash(input, output, headers, clientIp)
+                method == "GET" && path == "/api/screen/stats" -> handleScreenStats(output)
+                method == "POST" && path == "/api/screen/config" -> handleScreenConfig(input, output, headers)
+                method == "GET" && path == "/api/screen/snapshot" -> handleScreenSnapshot(output)
+                method == "GET" && path == "/api/screen/stream" -> handleScreenStream(socket, output, clientIp)
                 method == "GET" && path == "/api/clipboard" -> {
                     sendJson(output, 200, "OK", mapOf("text" to _state.value.clipboardText))
                 }
@@ -611,6 +617,105 @@ class LanWebServer(
             // Client closed connection abruptly or socket shut down
         } finally {
             runCatching { socket.close() }
+        }
+    }
+
+    private fun handleScreenStats(output: OutputStream) {
+        val mirror = screenMirror
+        if (mirror == null) {
+            sendJson(output, 200, "OK", mapOf("isSharing" to false))
+            return
+        }
+        sendJson(output, 200, "OK", mirror.toStatsMap())
+    }
+
+    private fun handleScreenConfig(input: InputStream, output: OutputStream, headers: Map<String, String>) {
+        val mirror = screenMirror
+        if (mirror == null) {
+            sendJson(output, 404, "Not Found", mapOf("error" to "设备不支持实时屏幕共享"))
+            return
+        }
+        val body = readSmallBody(input, headers, maxBytes = 16 * 1024)
+        val obj = runCatching { SimpleJson.parseObject(body) }.getOrNull().orEmpty()
+        val resId = obj["resolution"]?.toString()?.takeIf { it.isNotBlank() }
+        val fps = (obj["fps"] as? Number)?.toInt() ?: obj["fps"]?.toString()?.toIntOrNull()
+        val quality = (obj["quality"] as? Number)?.toInt() ?: obj["quality"]?.toString()?.toIntOrNull()
+        mirror.updateConfig(resolutionId = resId, fps = fps, quality = quality)
+        lastActivityMs.set(System.currentTimeMillis())
+        sendJson(output, 200, "OK", mirror.toStatsMap())
+    }
+
+    private fun handleScreenSnapshot(output: OutputStream) {
+        val mirror = screenMirror
+        val frame = mirror?.getLatestFrame()
+        if (mirror == null || !mirror.isSharing || frame == null) {
+            sendJson(output, 503, "Service Unavailable", mapOf("error" to "手机尚未开启实时屏幕共享"))
+            return
+        }
+        sendBytes(
+            output = output,
+            code = 200,
+            reason = "OK",
+            contentType = "image/jpeg",
+            data = frame.jpegBytes,
+            extraHeaders = mapOf(
+                "Cache-Control" to "no-store",
+                "Content-Disposition" to "inline; filename=\"folio_screen.jpg\""
+            )
+        )
+    }
+
+    private fun handleScreenStream(socket: Socket, output: OutputStream, clientIp: String) {
+        val mirror = screenMirror
+        if (mirror == null || !mirror.isSharing) {
+            sendJson(output, 503, "Service Unavailable", mapOf("error" to "手机尚未开启实时屏幕共享"))
+            return
+        }
+        runCatching {
+            socket.tcpNoDelay = true
+            socket.sendBufferSize = 512 * 1024
+            socket.soTimeout = 0
+        }
+        val boundary = "folioframe"
+        val streamHeader = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: multipart/x-mixed-replace; boundary=").append(boundary).append("\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            append("Pragma: no-cache\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.ISO_8859_1)
+
+        mirror.onViewerConnected()
+        beginTransfer()
+        addLog(LanTransferDirection.ACTION, "开始查看实时屏幕", "MJPEG 高清画面流", clientIp)
+        try {
+            output.write(streamHeader)
+            output.flush()
+            var lastSeq = -1L
+            while (running.get() && mirror.isSharing) {
+                val frame = mirror.waitForNextFrame(lastSeq, timeoutMs = 1000L) ?: continue
+                if (!running.get() || !mirror.isSharing) break
+                lastSeq = frame.seq
+                val partHdr = (
+                    "--$boundary\r\n" +
+                        "Content-Type: image/jpeg\r\n" +
+                        "Content-Length: ${frame.jpegBytes.size}\r\n\r\n"
+                    ).toByteArray(StandardCharsets.ISO_8859_1)
+                output.write(partHdr)
+                output.write(frame.jpegBytes)
+                output.write("\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                output.flush()
+
+                val totalWritten = (partHdr.size + frame.jpegBytes.size + 2).toLong()
+                mirror.recordSentBytes(totalWritten)
+                addSentBytes(totalWritten)
+                lastActivityMs.set(System.currentTimeMillis())
+            }
+        } catch (_: Exception) {
+            // Viewer closed tab or disconnected cleanly
+        } finally {
+            endTransfer()
+            mirror.onViewerDisconnected()
         }
     }
 

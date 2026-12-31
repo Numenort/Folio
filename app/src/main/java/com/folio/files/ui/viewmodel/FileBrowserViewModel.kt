@@ -1,6 +1,7 @@
 package com.folio.files.ui.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -16,23 +17,31 @@ import com.folio.files.data.FinderTagColor
 import com.folio.files.data.FolioChangelog
 import com.folio.files.data.FolioReleaseNote
 import com.folio.files.data.MediaOpenBehavior
+import com.folio.files.engine.ArchivePasswordRequiredException
 import com.folio.files.engine.BatchRenamePlanItem
 import com.folio.files.engine.BatchRenamer
 import com.folio.files.engine.ChecksumResult
 import com.folio.files.engine.ContentSearchEngine
 import com.folio.files.engine.ContentSearchState
+import com.folio.files.engine.DiffSyncEngine
 import com.folio.files.engine.DuplicateScanResult
 import com.folio.files.engine.FastFileSearchEngine
+import com.folio.files.engine.FolderDiffStatus
+import com.folio.files.engine.ImageOutputFormat
+import com.folio.files.engine.MediaToolkitEngine
 import com.folio.files.engine.NaturalSortComparator
 import com.folio.files.engine.PathRouter
+import com.folio.files.engine.PdfPageFitMode
 import com.folio.files.engine.StorageInsightsEngine
 import com.folio.files.engine.TrashManager
 import com.folio.files.engine.TrashSummary
 import com.folio.files.engine.TrashedItem
 import com.folio.files.engine.UniversalArchiveEngine
 import com.folio.files.engine.ZipArchiveEngine
+import com.folio.files.engine.ZipEncryptionMode
 import com.folio.files.engine.ZipVirtualItem
 import com.folio.files.lan.LanServerState
+import com.folio.files.lan.ScreenMirrorStats
 import com.folio.files.model.BreadcrumbSegment
 import com.folio.files.model.BrowserTab
 import com.folio.files.model.ClipboardOperation
@@ -55,9 +64,12 @@ import com.folio.files.model.TransferOpType
 import com.folio.files.model.TransferTask
 import com.folio.files.model.ViewDensity
 import com.folio.files.ui.components.AnalyticsSubTab
+import com.folio.files.ui.components.FolderDiffUiState
+import com.folio.files.ui.components.FolderSyncDirection
 import com.folio.files.ui.components.PhotoExifSheetState
 import com.folio.files.ui.components.SecondaryPaneState
 import com.folio.files.ui.components.SplitPaneSide
+import com.folio.files.ui.components.TextDiffUiState
 import com.folio.files.ui.components.ZipBrowserUiState
 import com.folio.files.util.ExternalFileOpener
 import com.folio.files.util.FileFormatters
@@ -141,6 +153,12 @@ data class InspectorState(
 )
 
 @Immutable
+data class ArchivePasswordPromptState(
+    val archiveName: String,
+    val error: String? = null
+)
+
+@Immutable
 data class FileBrowserUiState(
     val hasAllFilesPermission: Boolean = false,
     val volumes: List<StorageVolumeInfo> = emptyList(),
@@ -201,6 +219,10 @@ data class FileBrowserUiState(
     val isLoadingTrash: Boolean = false,
     val showLanTransferOverlay: Boolean = false,
     val lanServerState: LanServerState = LanServerState(),
+    val screenMirrorStats: ScreenMirrorStats = ScreenMirrorStats(),
+    val pendingArchivePasswordPrompt: ArchivePasswordPromptState? = null,
+    val folderDiffState: FolderDiffUiState? = null,
+    val textDiffState: TextDiffUiState? = null,
     val tagsByPath: Map<String, Set<FinderTagColor>> = emptyMap(),
     val tagCounts: Map<FinderTagColor, Int> = emptyMap(),
     val activeTagView: FinderTagColor? = null,
@@ -237,6 +259,14 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
     private val vaultManager = app.vaultManager
 
     private var pendingVaultImportNodes: List<FileNode> = emptyList()
+
+    private sealed interface PendingPasswordAction {
+        data class Browse(val node: FileNode) : PendingPasswordAction
+        data class OpenEntry(val item: ZipVirtualItem) : PendingPasswordAction
+        data class ExtractActive(val onlySelected: Boolean) : PendingPasswordAction
+        data class ExtractDirect(val node: FileNode) : PendingPasswordAction
+    }
+    private var pendingPasswordAction: PendingPasswordAction? = null
 
     private val _uiState = MutableStateFlow(FileBrowserUiState())
     val uiState: StateFlow<FileBrowserUiState> = _uiState.asStateFlow()
@@ -327,6 +357,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             lanController.state.collect { lanState ->
                 _uiState.update { it.copy(lanServerState = lanState) }
+            }
+        }
+
+        viewModelScope.launch {
+            lanController.screenMirrorStats.collect { smStats ->
+                _uiState.update { it.copy(screenMirrorStats = smStats) }
             }
         }
 
@@ -498,6 +534,14 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         val state = _uiState.value
         if (state.previewState !is PreviewModalState.None) {
             closePreview()
+            return true
+        }
+        if (state.textDiffState != null) {
+            closeTextDiff()
+            return true
+        }
+        if (state.folderDiffState != null) {
+            closeFolderDiff()
             return true
         }
         if (state.showLanTransferOverlay) {
@@ -1092,6 +1136,344 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setLanClipboard(text: String) {
         lanController.setClipboardText(text)
+    }
+
+    // --- LAN Live HD Screen Mirroring ---
+
+    fun startScreenMirror(resultCode: Int, data: Intent) {
+        lanController.startScreenMirror(resultCode, data)
+        emitToast("已开启实时屏幕共享，电脑浏览器点「实时屏幕」即可查看")
+    }
+
+    fun stopScreenMirror() {
+        lanController.stopScreenMirror()
+        emitToast("已停止实时屏幕共享")
+    }
+
+    fun updateScreenMirrorConfig(resolutionId: String? = null, fps: Int? = null, quality: Int? = null) {
+        lanController.updateScreenMirrorConfig(resolutionId, fps, quality)
+    }
+
+    // --- Dual-Pane Folder Diff & Incremental Sync + Line-Level Text Diff ---
+
+    fun openFolderDiff(recursive: Boolean = false) {
+        val st = _uiState.value
+        val topPath = st.currentPath
+        val bottomPath = st.secondaryPane.currentPath
+        if (PathRouter.normalize(topPath) == PathRouter.normalize(bottomPath)) {
+            emitToast("上下两栏当前是同一个目录，请先切换到不同目录再对比")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                folderDiffState = FolderDiffUiState(
+                    isLoading = true,
+                    recursive = recursive
+                )
+            )
+        }
+        viewModelScope.launch {
+            val res = runCatching {
+                DiffSyncEngine.compareDirectories(
+                    engine = engine,
+                    topRootPath = topPath,
+                    bottomRootPath = bottomPath,
+                    recursive = recursive,
+                    showHidden = _uiState.value.sortConfig.showHidden
+                )
+            }
+            res.fold(
+                onSuccess = { diff ->
+                    _uiState.update {
+                        it.copy(
+                            folderDiffState = FolderDiffUiState(
+                                isLoading = false,
+                                recursive = recursive,
+                                result = diff
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            folderDiffState = FolderDiffUiState(
+                                isLoading = false,
+                                recursive = recursive,
+                                error = "比对失败：${err.message}"
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleFolderDiffRecursive() {
+        val cur = _uiState.value.folderDiffState ?: return
+        openFolderDiff(recursive = !cur.recursive)
+    }
+
+    fun refreshFolderDiff() {
+        val cur = _uiState.value.folderDiffState ?: return
+        openFolderDiff(recursive = cur.recursive)
+    }
+
+    fun closeFolderDiff() {
+        _uiState.update { it.copy(folderDiffState = null) }
+    }
+
+    fun executeFolderSync(direction: FolderSyncDirection) {
+        val diffState = _uiState.value.folderDiffState ?: return
+        val diff = diffState.result ?: return
+        if (diffState.isSyncing) return
+
+        val copyTasks = ArrayList<Pair<FileNode, String>>() // (sourceNode, destDirPath)
+        for (entry in diff.entries) {
+            if (entry.isDirectory) continue
+            val relParent = entry.relativePath.substringBeforeLast('/', "")
+            val destTopDir = if (relParent.isEmpty()) diff.topRootPath else PathRouter.resolveChild(diff.topRootPath, relParent)
+            val destBotDir = if (relParent.isEmpty()) diff.bottomRootPath else PathRouter.resolveChild(diff.bottomRootPath, relParent)
+
+            when (direction) {
+                FolderSyncDirection.TOP_TO_BOTTOM -> {
+                    if ((entry.status == FolderDiffStatus.ONLY_TOP || entry.status == FolderDiffStatus.TOP_NEWER) && entry.topNode != null) {
+                        copyTasks.add(entry.topNode to destBotDir)
+                    }
+                }
+                FolderSyncDirection.BOTTOM_TO_TOP -> {
+                    if ((entry.status == FolderDiffStatus.ONLY_BOTTOM || entry.status == FolderDiffStatus.BOTTOM_NEWER) && entry.bottomNode != null) {
+                        copyTasks.add(entry.bottomNode to destTopDir)
+                    }
+                }
+                FolderSyncDirection.TWO_WAY -> {
+                    if ((entry.status == FolderDiffStatus.ONLY_TOP || entry.status == FolderDiffStatus.TOP_NEWER) && entry.topNode != null) {
+                        copyTasks.add(entry.topNode to destBotDir)
+                    } else if ((entry.status == FolderDiffStatus.ONLY_BOTTOM || entry.status == FolderDiffStatus.BOTTOM_NEWER) && entry.bottomNode != null) {
+                        copyTasks.add(entry.bottomNode to destTopDir)
+                    }
+                }
+            }
+        }
+
+        if (copyTasks.isEmpty()) {
+            emitToast("该方向下没有需要同步的新增或更新文件")
+            return
+        }
+
+        _uiState.update { it.copy(folderDiffState = diffState.copy(isSyncing = true)) }
+        viewModelScope.launch {
+            var ok = 0
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                for ((src, destDir) in copyTasks) {
+                    val destFile = File(PathRouter.resolveChild(destDir, src.name))
+                    if (destFile.exists() && !destFile.isDirectory) {
+                        // Overwrite older target cleanly when syncing newer version
+                        engine.delete(destFile.absolutePath)
+                    }
+                    val res = engine.copy(src.path, destDir, src.name)
+                    if (res.isSuccess) ok++ else failed++
+                }
+            }
+            engine.invalidateCache(diff.topRootPath)
+            engine.invalidateCache(diff.bottomRootPath)
+            storageAnalyzer.invalidate(diff.topRootPath)
+            storageAnalyzer.invalidate(diff.bottomRootPath)
+            emitToast(if (failed == 0) "增量同步完成：已同步 $ok 个文件" else "同步完成：$ok 成功，$failed 失败")
+            refreshCurrentDirectory(forceReload = true)
+            refreshSecondaryPane(forceReload = true)
+            openFolderDiff(recursive = diff.recursive)
+        }
+    }
+
+    fun openTextDiff(leftNode: FileNode, rightNode: FileNode) {
+        _uiState.update {
+            it.copy(
+                textDiffState = TextDiffUiState(
+                    isLoading = true,
+                    leftNode = leftNode,
+                    rightNode = rightNode
+                )
+            )
+        }
+        viewModelScope.launch {
+            val maxBytes = 2 * 1024 * 1024
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val leftChunk = engine.readTextChunk(leftNode.path, 0L, maxBytes).getOrThrow()
+                    val rightChunk = engine.readTextChunk(rightNode.path, 0L, maxBytes).getOrThrow()
+                    DiffSyncEngine.computeLineDiff(
+                        leftTitle = leftNode.name,
+                        rightTitle = rightNode.name,
+                        leftText = leftChunk.text,
+                        rightText = rightChunk.text
+                    )
+                }
+            }
+            res.fold(
+                onSuccess = { diff ->
+                    _uiState.update {
+                        it.copy(
+                            textDiffState = TextDiffUiState(
+                                isLoading = false,
+                                leftNode = leftNode,
+                                rightNode = rightNode,
+                                result = diff
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            textDiffState = TextDiffUiState(
+                                isLoading = false,
+                                leftNode = leftNode,
+                                rightNode = rightNode,
+                                error = "无法读取对比文件：${err.message}"
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun closeTextDiff() {
+        _uiState.update { it.copy(textDiffState = null) }
+    }
+
+    // --- Native Lightweight Media Toolkit (Image->PDF, Batch Compress, Lossless Video Trim & Audio Extract) ---
+
+    private fun resolveSafeOutputDir(preferredDir: String): Pair<File, Boolean> {
+        val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
+        val resolved = if (PathRouter.isRestrictedAndroidPath(preferredDir, allowedRoots)) {
+            PathRouter.resolveChild(storageRepo.getPrimaryRootPath(), "Download")
+        } else {
+            preferredDir
+        }
+        return File(resolved).apply { mkdirs() } to (resolved != preferredDir)
+    }
+
+    fun compressImages(
+        nodes: List<FileNode>,
+        format: ImageOutputFormat,
+        quality: Int,
+        maxEdgePx: Int
+    ) {
+        val imageNodes = nodes.filter { it.isImage }
+        if (imageNodes.isEmpty()) return
+        clearSelection()
+        val baseDir = imageNodes.first().parentPath.ifBlank { _uiState.value.currentPath }
+        val (outDir, fellBack) = resolveSafeOutputDir(baseDir)
+        emitToast("正在 4 路并发处理 ${imageNodes.size} 张图片...")
+        viewModelScope.launch {
+            val files = imageNodes.map { File(it.path) }.filter { it.exists() && it.canRead() }
+            if (files.isEmpty()) {
+                emitToast("无法读取所选图片文件")
+                return@launch
+            }
+            val res = MediaToolkitEngine.batchCompressImages(
+                imageFiles = files,
+                outputDir = outDir,
+                format = format,
+                quality = quality,
+                maxEdgePx = maxEdgePx
+            )
+            res.fold(
+                onSuccess = { r ->
+                    engine.invalidateCache(outDir.absolutePath)
+                    storageAnalyzer.invalidate(outDir.absolutePath)
+                    val saveStr = if (r.savedPercent > 0) "，节省 ${r.savedPercent}%" else ""
+                    val where = if (fellBack) "（已存入 Download）" else ""
+                    emitToast(
+                        "图片处理完成：${r.succeededCount} 张（${FileFormatters.formatSize(r.totalOriginalBytes)} → ${FileFormatters.formatSize(r.totalOutputBytes)}$saveStr，${r.elapsedMs}ms）$where"
+                    )
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err -> emitToast("图片处理失败：${err.message}") }
+            )
+        }
+    }
+
+    fun buildPdfFromImages(
+        orderedNodes: List<FileNode>,
+        pdfFileName: String,
+        fitMode: PdfPageFitMode
+    ) {
+        if (orderedNodes.isEmpty()) return
+        clearSelection()
+        val baseDir = orderedNodes.first().parentPath.ifBlank { _uiState.value.currentPath }
+        val (outDir, fellBack) = resolveSafeOutputDir(baseDir)
+        val cleanName = pdfFileName.trim().let { if (it.endsWith(".pdf", true)) it else "$it.pdf" }
+        emitToast("正在合成 ${orderedNodes.size} 页 PDF...")
+        viewModelScope.launch {
+            val files = orderedNodes.map { File(it.path) }.filter { it.exists() && it.canRead() }
+            val outFile = MediaToolkitEngine.resolveNonConflictingFile(outDir, cleanName)
+            val res = MediaToolkitEngine.imagesToPdf(files, outFile, fitMode)
+            res.fold(
+                onSuccess = { r ->
+                    engine.invalidateCache(outDir.absolutePath)
+                    storageAnalyzer.invalidate(outDir.absolutePath)
+                    val label = if (fellBack) "Download/${r.outputFile.name}" else r.outputFile.name
+                    emitToast("已生成 $label（${r.pageCount} 页 · ${FileFormatters.formatSize(r.outputBytes)} · ${r.elapsedMs}ms）")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err -> emitToast("合成 PDF 失败：${err.message}") }
+            )
+        }
+    }
+
+    fun trimVideoNode(node: FileNode, startMs: Long, endMs: Long, outputFileName: String) {
+        val srcFile = File(node.path)
+        if (!srcFile.exists() || !srcFile.canRead()) {
+            emitToast("无法直接读取该视频文件")
+            return
+        }
+        val baseDir = node.parentPath.ifBlank { _uiState.value.currentPath }
+        val (outDir, fellBack) = resolveSafeOutputDir(baseDir)
+        val cleanName = outputFileName.trim().let { if (it.endsWith(".mp4", true)) it else "$it.mp4" }
+        emitToast("正在无损截取视频片段...")
+        viewModelScope.launch {
+            val outFile = MediaToolkitEngine.resolveNonConflictingFile(outDir, cleanName)
+            val res = MediaToolkitEngine.trimVideoLossless(srcFile, outFile, startMs, endMs)
+            res.fold(
+                onSuccess = { r ->
+                    engine.invalidateCache(outDir.absolutePath)
+                    storageAnalyzer.invalidate(outDir.absolutePath)
+                    val label = if (fellBack) "Download/${r.outputFile.name}" else r.outputFile.name
+                    emitToast("无损截取完成：$label (${FileFormatters.formatSize(r.outputBytes)} · ${r.elapsedMs}ms)")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err -> emitToast("视频截取失败：${err.message}") }
+            )
+        }
+    }
+
+    fun extractAudioFromVideoNode(node: FileNode) {
+        val srcFile = File(node.path)
+        if (!srcFile.exists() || !srcFile.canRead()) {
+            emitToast("无法直接读取该视频文件")
+            return
+        }
+        val baseDir = node.parentPath.ifBlank { _uiState.value.currentPath }
+        val (outDir, fellBack) = resolveSafeOutputDir(baseDir)
+        val baseStem = node.name.substringBeforeLast('.').ifBlank { node.name }
+        emitToast("正在无损提取音轨...")
+        viewModelScope.launch {
+            val res = MediaToolkitEngine.extractAudioTrackLossless(srcFile, outDir, baseStem)
+            res.fold(
+                onSuccess = { r ->
+                    engine.invalidateCache(outDir.absolutePath)
+                    storageAnalyzer.invalidate(outDir.absolutePath)
+                    val label = if (fellBack) "Download/${r.outputFile.name}" else r.outputFile.name
+                    emitToast("音轨提取完成：$label (${FileFormatters.formatSize(r.outputBytes)} · ${r.elapsedMs}ms)")
+                    refreshCurrentDirectory(forceReload = true)
+                },
+                onFailure = { err -> emitToast("提取音轨失败：${err.message}") }
+            )
+        }
     }
 
     fun loadRecentFiles() {
@@ -2508,14 +2890,53 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    // --- Zero-Disk-Residue ZIP Browser / Extract / Compress ---
+    // --- Zero-Disk-Residue ZIP / 7z / RAR Browser / Extract / Encrypted Pack ---
 
-    fun openZipBrowser(node: FileNode) {
+    fun dismissArchivePasswordPrompt() {
+        pendingPasswordAction = null
+        _uiState.update { it.copy(pendingArchivePasswordPrompt = null) }
+    }
+
+    fun submitArchivePassword(password: String) {
+        val action = pendingPasswordAction ?: return
+        _uiState.update { it.copy(pendingArchivePasswordPrompt = null) }
+        when (action) {
+            is PendingPasswordAction.Browse -> openZipBrowser(action.node, password = password)
+            is PendingPasswordAction.OpenEntry -> {
+                _uiState.update { s -> s.copy(zipBrowserState = s.zipBrowserState?.copy(password = password)) }
+                onZipEntryClick(action.item)
+            }
+            is PendingPasswordAction.ExtractActive -> {
+                _uiState.update { s -> s.copy(zipBrowserState = s.zipBrowserState?.copy(password = password)) }
+                extractActiveZip(action.onlySelected, passwordOverride = password)
+            }
+            is PendingPasswordAction.ExtractDirect -> extractZipNodeDirect(action.node, password = password)
+        }
+    }
+
+    private fun promptForArchivePassword(
+        archiveName: String,
+        action: PendingPasswordAction,
+        error: String? = null
+    ) {
+        pendingPasswordAction = action
+        _uiState.update {
+            it.copy(
+                pendingArchivePasswordPrompt = ArchivePasswordPromptState(
+                    archiveName = archiveName,
+                    error = error
+                )
+            )
+        }
+    }
+
+    fun openZipBrowser(node: FileNode, password: String? = null) {
         zipJob?.cancel()
         _uiState.update {
             it.copy(
                 zipBrowserState = ZipBrowserUiState(
                     sourceNode = node,
+                    password = password,
                     isLoading = true
                 )
             )
@@ -2526,7 +2947,6 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 if ((node.backend == StorageBackend.LOCAL_POSIX || node.backend == StorageBackend.SD_CARD) && direct.canRead()) {
                     direct
                 } else {
-                    // For SAF/Shizuku ZIPs, stage inside zip_ephemeral so closeZipBrowser() wipes 100% of it
                     val dir = zipEphemeralDir.apply { mkdirs() }
                     val staged = File(dir, "src_${node.path.hashCode().toUInt()}_${node.name}")
                     engine.openInputStream(node.path).getOrThrow().use { input ->
@@ -2541,7 +2961,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 return@launch
             }
-            val indexed = UniversalArchiveEngine.indexArchive(zipFile)
+            val indexed = UniversalArchiveEngine.indexArchive(zipFile, password = password)
             indexed.fold(
                 onSuccess = { index ->
                     val rootItems = UniversalArchiveEngine.listVirtualDirectory(index, "")
@@ -2550,6 +2970,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                             zipBrowserState = ZipBrowserUiState(
                                 sourceNode = node,
                                 resolvedZipFilePath = zipFile.absolutePath,
+                                password = password,
                                 index = index,
                                 currentSubPath = "",
                                 visibleItems = rootItems,
@@ -2559,8 +2980,17 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 },
                 onFailure = { err ->
-                    _uiState.update { s ->
-                        s.copy(zipBrowserState = s.zipBrowserState?.copy(isLoading = false, error = "解析压缩包失败：${err.message}"))
+                    if (err is ArchivePasswordRequiredException) {
+                        _uiState.update { it.copy(zipBrowserState = null) }
+                        promptForArchivePassword(
+                            archiveName = node.name,
+                            action = PendingPasswordAction.Browse(node),
+                            error = if (err.wrongPassword) err.message else null
+                        )
+                    } else {
+                        _uiState.update { s ->
+                            s.copy(zipBrowserState = s.zipBrowserState?.copy(isLoading = false, error = "解析压缩包失败：${err.message}"))
+                        }
                     }
                 }
             )
@@ -2599,14 +3029,28 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             navigateZipSubPath(item.entryPath)
             return
         }
+        if (item.isEncrypted && zipState.password.isNullOrEmpty()) {
+            promptForArchivePassword(
+                archiveName = zipState.sourceNode.name,
+                action = PendingPasswordAction.OpenEntry(item)
+            )
+            return
+        }
         val zipPath = zipState.resolvedZipFilePath ?: return
         val charset = zipState.index?.charsetName ?: StandardCharsets.UTF_8.name()
         val zipFile = File(zipPath)
+        val pwd = zipState.password
 
         when {
             item.isImage -> {
                 viewModelScope.launch {
-                    val res = UniversalArchiveEngine.readEntryBytesInMemory(zipFile, charset, item.entryPath, maxBytes = 12 * 1024 * 1024)
+                    val res = UniversalArchiveEngine.readEntryBytesInMemory(
+                        file = zipFile,
+                        charsetName = charset,
+                        entryPath = item.entryPath,
+                        maxBytes = 12 * 1024 * 1024,
+                        password = pwd
+                    )
                     res.fold(
                         onSuccess = { bytes ->
                             _uiState.update {
@@ -2620,7 +3064,17 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                                 )
                             }
                         },
-                        onFailure = { emitToast("读取压缩包图片失败：${it.message}") }
+                        onFailure = { err ->
+                            if (err is ArchivePasswordRequiredException) {
+                                promptForArchivePassword(
+                                    archiveName = zipState.sourceNode.name,
+                                    action = PendingPasswordAction.OpenEntry(item),
+                                    error = if (err.wrongPassword) err.message else null
+                                )
+                            } else {
+                                emitToast("读取压缩包图片失败：${err.message}")
+                            }
+                        }
                     )
                 }
             }
@@ -2640,7 +3094,7 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 viewModelScope.launch {
-                    val res = UniversalArchiveEngine.readEntryTextInMemory(zipFile, charset, item.entryPath)
+                    val res = UniversalArchiveEngine.readEntryTextInMemory(zipFile, charset, item.entryPath, password = pwd)
                     res.fold(
                         onSuccess = { chunk ->
                             _uiState.update {
@@ -2659,20 +3113,29 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                             }
                         },
                         onFailure = { err ->
-                            _uiState.update {
-                                it.copy(
-                                    previewState = PreviewModalState.Text(
-                                        node = null,
-                                        title = item.name,
-                                        content = "",
-                                        loadedBytes = 0L,
-                                        totalBytes = 0L,
-                                        hasMore = false,
-                                        isLoading = false,
-                                        isEditable = false,
-                                        error = err.message ?: "读取失败"
-                                    )
+                            if (err is ArchivePasswordRequiredException) {
+                                _uiState.update { it.copy(previewState = PreviewModalState.None) }
+                                promptForArchivePassword(
+                                    archiveName = zipState.sourceNode.name,
+                                    action = PendingPasswordAction.OpenEntry(item),
+                                    error = if (err.wrongPassword) err.message else null
                                 )
+                            } else {
+                                _uiState.update {
+                                    it.copy(
+                                        previewState = PreviewModalState.Text(
+                                            node = null,
+                                            title = item.name,
+                                            content = "",
+                                            loadedBytes = 0L,
+                                            totalBytes = 0L,
+                                            hasMore = false,
+                                            isLoading = false,
+                                            isEditable = false,
+                                            error = err.message ?: "读取失败"
+                                        )
+                                    )
+                                }
                             }
                         }
                     )
@@ -2692,19 +3155,29 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 viewModelScope.launch {
-                    val res = UniversalArchiveEngine.extractSingleEntryEphemeral(zipFile, charset, item.entryPath, zipEphemeralDir)
-                    _uiState.update {
-                        it.copy(
-                            previewState = PreviewModalState.Pdf(
-                                node = null,
-                                title = item.name,
-                                sizeBytes = item.uncompressedSize.coerceAtLeast(0L),
-                                resolvedFile = res.getOrNull(),
-                                isLoading = false,
-                                isEphemeralTemp = true,
-                                error = res.exceptionOrNull()?.message
-                            )
+                    val res = UniversalArchiveEngine.extractSingleEntryEphemeral(zipFile, charset, item.entryPath, zipEphemeralDir, password = pwd)
+                    val err = res.exceptionOrNull()
+                    if (err is ArchivePasswordRequiredException) {
+                        _uiState.update { it.copy(previewState = PreviewModalState.None) }
+                        promptForArchivePassword(
+                            archiveName = zipState.sourceNode.name,
+                            action = PendingPasswordAction.OpenEntry(item),
+                            error = if (err.wrongPassword) err.message else null
                         )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                previewState = PreviewModalState.Pdf(
+                                    node = null,
+                                    title = item.name,
+                                    sizeBytes = item.uncompressedSize.coerceAtLeast(0L),
+                                    resolvedFile = res.getOrNull(),
+                                    isLoading = false,
+                                    isEphemeralTemp = true,
+                                    error = err?.message
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -2712,17 +3185,26 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun extractActiveZip(onlySelected: Boolean) {
+    fun extractActiveZip(onlySelected: Boolean, passwordOverride: String? = null) {
         val zipState = _uiState.value.zipBrowserState ?: return
         val zipPath = zipState.resolvedZipFilePath ?: return
         val charset = zipState.index?.charsetName
         val prefixes = if (onlySelected) zipState.selectedEntryPaths.takeIf { it.isNotEmpty() } else null
         val parentDir = zipState.sourceNode.parentPath.ifBlank { _uiState.value.currentPath }
         val baseFolderName = UniversalArchiveEngine.stripArchiveExtension(zipState.sourceNode.name)
-        extractZipToFolder(File(zipPath), parentDir, baseFolderName, charset, prefixes)
+        extractZipToFolder(
+            zipFile = File(zipPath),
+            parentDir = parentDir,
+            folderName = baseFolderName,
+            charsetName = charset,
+            onlyPrefixes = prefixes,
+            password = passwordOverride ?: zipState.password,
+            archiveDisplayName = zipState.sourceNode.name,
+            retryAction = PendingPasswordAction.ExtractActive(onlySelected)
+        )
     }
 
-    fun extractZipNodeDirect(node: FileNode) {
+    fun extractZipNodeDirect(node: FileNode, password: String? = null) {
         val rawParent = node.parentPath.ifBlank { _uiState.value.currentPath }
         val baseFolderName = UniversalArchiveEngine.stripArchiveExtension(node.name)
         viewModelScope.launch {
@@ -2745,7 +3227,17 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 emitToast("无法读取压缩包文件")
                 return@launch
             }
-            extractZipToFolder(zipFile, rawParent, baseFolderName, null, null, deleteSourceAfter = ephemeralStaged)
+            extractZipToFolder(
+                zipFile = zipFile,
+                parentDir = rawParent,
+                folderName = baseFolderName,
+                charsetName = null,
+                onlyPrefixes = null,
+                password = password,
+                archiveDisplayName = node.name,
+                retryAction = PendingPasswordAction.ExtractDirect(node),
+                deleteSourceAfter = ephemeralStaged
+            )
         }
     }
 
@@ -2755,6 +3247,9 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         folderName: String,
         charsetName: String?,
         onlyPrefixes: Set<String>?,
+        password: String?,
+        archiveDisplayName: String,
+        retryAction: PendingPasswordAction,
         deleteSourceAfter: File? = null
     ) {
         val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
@@ -2783,7 +3278,8 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                     file = zipFile,
                     destDir = destDir,
                     charsetName = charsetName,
-                    onlyEntryPrefixes = onlyPrefixes
+                    onlyEntryPrefixes = onlyPrefixes,
+                    password = password
                 ) { count, name ->
                     val now = System.currentTimeMillis()
                     if (now - lastUiMs >= 120L) {
@@ -2815,7 +3311,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                         refreshCurrentDirectory(forceReload = true)
                     },
                     onFailure = { err ->
-                        emitToast("解压失败：${err.message ?: "请检查存储权限"}")
+                        runCatching { if (destDir.exists() && destDir.list()?.isEmpty() == true) destDir.delete() }
+                        if (err is ArchivePasswordRequiredException) {
+                            promptForArchivePassword(
+                                archiveName = archiveDisplayName,
+                                action = retryAction,
+                                error = if (err.wrongPassword) err.message else null
+                            )
+                        } else {
+                            emitToast("解压失败：${err.message ?: "请检查存储权限"}")
+                        }
                     }
                 )
             } finally {
@@ -2826,7 +3331,12 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun compressNodesToZip(nodes: List<FileNode>, desiredArchiveName: String) {
+    fun compressNodesToZip(
+        nodes: List<FileNode>,
+        desiredArchiveName: String,
+        password: String? = null,
+        encryptionMode: ZipEncryptionMode = ZipEncryptionMode.NONE
+    ) {
         if (nodes.isEmpty()) return
         val allowedRoots = _uiState.value.volumes.map { it.rootPath }.ifEmpty { storageRepo.getAllowedRootPaths() }
         val currentDir = _uiState.value.currentPath
@@ -2843,19 +3353,27 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
             emitToast("压缩包文件名无效")
             return
         }
+        val isEncrypted = !password.isNullOrEmpty() && encryptionMode != ZipEncryptionMode.NONE
         _uiState.update { it.copy(selectedPaths = emptySet()) }
-        emitToast("正在后台打包 $cleanName ...")
+        emitToast(if (isEncrypted) "正在后台加密打包 $cleanName (${encryptionMode.label.substringBefore('（')})..." else "正在后台打包 $cleanName ...")
         viewModelScope.launch {
             val existing = engine.listDirectory(destDir, showHidden = true).items.map { it.name }.toSet()
             val finalName = PathRouter.generateNonConflictingName(existing, cleanName, isDirectory = false)
             val outputZip = File(PathRouter.resolveChild(destDir, finalName))
-            val res = ZipArchiveEngine.compressToZip(engine, nodes, outputZip)
+            val res = ZipArchiveEngine.compressToZip(
+                engine = engine,
+                sourceNodes = nodes,
+                outputZipFile = outputZip,
+                password = password,
+                encryptionMode = encryptionMode
+            )
             res.fold(
                 onSuccess = { file ->
                     engine.invalidateCache(destDir)
                     storageAnalyzer.invalidate(destDir)
                     val where = if (fellBackToDownload) "Download/${file.name}" else file.name
-                    emitToast("已打包 $where (${FileFormatters.formatSize(file.length())})")
+                    val encTag = if (isEncrypted) " · 已加密" else ""
+                    emitToast("已打包 $where (${FileFormatters.formatSize(file.length())}$encTag)")
                     refreshCurrentDirectory(forceReload = true)
                 },
                 onFailure = { err ->

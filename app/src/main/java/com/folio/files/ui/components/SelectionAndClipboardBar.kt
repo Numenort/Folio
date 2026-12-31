@@ -27,11 +27,14 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.FloatingActionButton
@@ -57,6 +60,8 @@ import com.folio.files.ui.theme.FolioThemeTokens
 fun SelectionActionDock(
     selectedCount: Int,
     canRenameSingle: Boolean,
+    canImageTools: Boolean = false,
+    canTextDiff: Boolean = false,
     isRangePickMode: Boolean = false,
     onRangeSelect: () -> Unit = {},
     onInvertSelection: () -> Unit = {},
@@ -68,6 +73,9 @@ fun SelectionActionDock(
     onEditTags: () -> Unit = {},
     onRename: () -> Unit,
     onBatchRename: () -> Unit = {},
+    onCompressImages: () -> Unit = {},
+    onImagesToPdf: () -> Unit = {},
+    onCompareTextFiles: () -> Unit = {},
     onDelete: () -> Unit,
     onShare: () -> Unit,
     onInspect: () -> Unit,
@@ -169,6 +177,62 @@ fun SelectionActionDock(
                         color = palette.accent,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
+                }
+
+                if (canImageTools || canTextDiff) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (canImageTools) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.accentSoft)
+                                    .clickable(onClick = onImagesToPdf)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("合成 PDF", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.accentSoft)
+                                    .clickable(onClick = onCompressImages)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("压缩 / 转格式", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            }
+                        }
+                        if (canTextDiff) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.accentSoft)
+                                    .clickable(onClick = onCompareTextFiles)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Difference, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("文本行级对比 (Diff)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            }
+                        }
+                    }
                 }
 
                 Row(
