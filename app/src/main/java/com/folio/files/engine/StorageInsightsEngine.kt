@@ -60,9 +60,10 @@ object StorageInsightsEngine {
     suspend fun loadRecentFiles(
         context: Context,
         allowedRoots: List<String>,
-        limit: Int = 150
+        limit: Int = 250
     ): List<FileNode> = withContext(Dispatchers.IO) {
-        val result = ArrayList<FileNode>(minOf(limit, 128))
+        val seenPaths = HashSet<String>(limit + 64)
+        val result = ArrayList<FileNode>(minOf(limit + 50, 320))
         val uri = MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
             MediaStore.Files.FileColumns.DATA,
@@ -86,7 +87,6 @@ object StorageInsightsEngine {
                     val rawPath = cursor.getString(dataIdx) ?: continue
                     val normPath = PathRouter.normalize(rawPath)
                     if (!PathRouter.isWithinAllowedScope(normPath, allowedRoots)) continue
-                    // Skip hidden temp files & thumbnails in Recents so list stays clean and relevant
                     if (normPath.contains("/.")) continue
                     val file = File(normPath)
                     if (!file.exists() || file.isDirectory) continue
@@ -98,28 +98,97 @@ object StorageInsightsEngine {
                     val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
                     val modMs = if (modSec > 0L) modSec * 1000L else file.lastModified()
 
-                    result.add(
-                        FileNode(
-                            path = normPath,
-                            name = name,
-                            parentPath = normPath.substringBeforeLast('/', ""),
-                            isDirectory = false,
-                            size = size.coerceAtLeast(0L),
-                            lastModified = modMs,
-                            extension = PathRouter.extensionOf(name, false),
-                            isHidden = name.startsWith("."),
-                            backend = StorageBackend.LOCAL_POSIX
+                    if (seenPaths.add(normPath)) {
+                        result.add(
+                            FileNode(
+                                path = normPath,
+                                name = name,
+                                parentPath = normPath.substringBeforeLast('/', ""),
+                                isDirectory = false,
+                                size = size.coerceAtLeast(0L),
+                                lastModified = modMs,
+                                extension = PathRouter.extensionOf(name, false),
+                                isHidden = name.startsWith("."),
+                                backend = StorageBackend.LOCAL_POSIX
+                            )
                         )
-                    )
+                    }
                 }
             }
         } catch (_: Exception) {
             // Fallback below if MediaStore unavailable
         }
 
+        // Also supplement up to 60 recent audio files via MediaStore.Audio so heavy photo activity
+        // never crowds out the "音频" tab in Recents!
+        try {
+            val audioUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val audioProj = arrayOf(
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATE_MODIFIED
+            )
+            var audioAdded = 0
+            context.contentResolver.query(
+                audioUri,
+                audioProj,
+                "${MediaStore.Audio.Media.SIZE} > 0",
+                null,
+                "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+
+                while (cursor.moveToNext() && audioAdded < 60) {
+                    currentCoroutineContext().ensureActive()
+                    if (dataIdx < 0) break
+                    val rawPath = cursor.getString(dataIdx) ?: continue
+                    val normPath = PathRouter.normalize(rawPath)
+                    if (!PathRouter.isWithinAllowedScope(normPath, allowedRoots)) continue
+                    if (normPath.contains("/.")) continue
+                    if (normPath in seenPaths) {
+                        audioAdded++
+                        continue
+                    }
+                    val file = File(normPath)
+                    if (!file.exists() || file.isDirectory) continue
+
+                    val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: file.name
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else file.length()
+                    val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val modMs = if (modSec > 0L) modSec * 1000L else file.lastModified()
+
+                    if (seenPaths.add(normPath)) {
+                        result.add(
+                            FileNode(
+                                path = normPath,
+                                name = name,
+                                parentPath = normPath.substringBeforeLast('/', ""),
+                                isDirectory = false,
+                                size = size.coerceAtLeast(0L),
+                                lastModified = modMs,
+                                extension = PathRouter.extensionOf(name, false),
+                                isHidden = name.startsWith("."),
+                                backend = StorageBackend.LOCAL_POSIX
+                            )
+                        )
+                        audioAdded++
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Optional audio supplement
+        }
+
         if (result.isEmpty() && allowedRoots.isNotEmpty()) {
             return@withContext scanRecentFallback(allowedRoots.first(), limit)
         }
+        result.sortByDescending { it.lastModified }
         result
     }
 

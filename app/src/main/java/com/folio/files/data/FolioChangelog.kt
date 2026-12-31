@@ -18,6 +18,15 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 19,
+            versionName = "1.9.1",
+            title = "视频倒放丝滑加速引擎 · 最近文件新增「音频」分类",
+            highlights = listOf(
+                "彻底重构视频倒放解码管线：采用预扫描关键帧索引 + 单实例硬件 MediaCodec 按完整 GOP 异步预读生产-消费架构，消除反复回溯关键帧导致的停顿，支持 4K/60fps 视频直出缩放+旋转 RGB565 帧，并在独立叶子渲染层更新画面避免 UI 整树重组，倒放丝滑流畅且音画严格同步",
+                "「最近文件」新增「音频」筛选选项，并单独补查系统 MediaStore 音频索引，即使近期拍了大量照片也不会挤掉最近的音乐、录音与播客音频"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 18,
             versionName = "1.9.0",
             title = "加密压缩包 · 双栏差异同步 & Diff · 轻量媒体工具 · 局域网实时屏幕",

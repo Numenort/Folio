@@ -70,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -99,10 +100,13 @@ import com.folio.files.ui.theme.FolioThemeTokens
 import com.folio.files.ui.viewmodel.PreviewModalState
 import com.folio.files.util.FileFormatters
 import com.folio.files.util.ReverseMediaEngine
+import com.folio.files.util.ReverseVideoFrame
 import com.folio.files.util.ReverseVideoSpecs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -165,7 +169,7 @@ fun MediaQuickLookPlayer(
     var reverseAudioPlayer by remember(sourceKey) { mutableStateOf<MediaPlayer?>(null) }
     var reverseAudioDurationMs by remember(sourceKey) { mutableLongStateOf(0L) }
     var reverseVideoSpecs by remember(sourceKey) { mutableStateOf<ReverseVideoSpecs?>(null) }
-    var reverseFrameBitmap by remember(sourceKey) { mutableStateOf<ImageBitmap?>(null) }
+    val reverseFrameState = remember(sourceKey) { mutableStateOf<ImageBitmap?>(null) }
     var reverseSeekNonce by remember(sourceKey) { mutableIntStateOf(0) }
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -287,7 +291,7 @@ fun MediaQuickLookPlayer(
     LaunchedEffect(isReversed, sourceKey) {
         if (!isReversed) {
             runCatching { reverseAudioPlayer?.pause() }
-            reverseFrameBitmap = null
+            reverseFrameState.value = null
             return@LaunchedEffect
         }
         if (sourceKey == null) return@LaunchedEffect
@@ -371,116 +375,122 @@ fun MediaQuickLookPlayer(
 
         isPlaying = true
         textureViewRef?.keepScreenOn = true
-        startReverseAudioAtOriginalPos(positionMs, startNow = true)
+        // For audio-only reverse, start immediately; for video reverse, the async producer-consumer
+        // pipeline launches reverse audio in exact lockstep once the first GOP frame is ready!
+        if (!state.isVideo) {
+            startReverseAudioAtOriginalPos(positionMs, startNow = true)
+        }
         reverseSeekNonce++
         hudInteractionTick++
     }
 
-    // Reverse Video Frame Pipeline (double-buffered batch decode synced to reverse audio / monotonic clock)
+    // Async Producer-Consumer Hardware MediaCodec Reverse Video Pipeline (zero GOP stutter!)
     LaunchedEffect(isReversed, isPreparingReverse, isPlaying, reverseSeekNonce, state.isVideo) {
         if (!state.isVideo || !isReversed || isPreparingReverse) return@LaunchedEffect
         val specs = reverseVideoSpecs ?: return@LaunchedEffect
         if (specs.durationMs <= 0L) return@LaunchedEffect
 
-        withContext(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
+        val startAtMs = positionMs.coerceIn(0L, specs.durationMs)
+        val frameChannel = Channel<ReverseVideoFrame>(capacity = 54)
+        val producerJob = launch(Dispatchers.IO) {
             try {
-                if (state.resolvedFile != null) retriever.setDataSource(state.resolvedFile.absolutePath)
-                else if (state.externalUri != null) retriever.setDataSource(context, state.externalUri)
-                else return@withContext
-
-                val frameQueue = ArrayDeque<Pair<Long, Bitmap>>()
-
-                // Show immediate frame at current position even if paused
-                val firstBatch = ReverseMediaEngine.decodeReverseFrameBatch(retriever, specs, positionMs)
-                if (firstBatch.isNotEmpty()) {
-                    val firstBmp = firstBatch.first().second
-                    withContext(Dispatchers.Main) { reverseFrameBitmap = firstBmp.asImageBitmap() }
-                    for (i in 1 until firstBatch.size) frameQueue.addLast(firstBatch[i])
-                }
-                if (!isPlaying) return@withContext
-
-                var clockAnchorRealMs = SystemClock.elapsedRealtime()
-                var clockAnchorPosMs = positionMs
-                var lastBatchTargetMs = firstBatch.lastOrNull()?.first ?: positionMs
-
-                while (isActive && isReversed && isPlaying) {
-                    if (isScrubbing) {
-                        delay(40L)
-                        clockAnchorRealMs = SystemClock.elapsedRealtime()
-                        clockAnchorPosMs = positionMs
-                        continue
-                    }
-
-                    val speed = PLAYBACK_SPEEDS[speedIndex]
-                    val revMp = reverseAudioPlayer
-                    val currentTargetPosMs = if (revMp != null && reverseAudioDurationMs > 0L) {
-                        val revCur = runCatching { revMp.currentPosition.toLong() }.getOrNull() ?: 0L
-                        (reverseAudioDurationMs - revCur).coerceIn(0L, specs.durationMs)
-                    } else {
-                        val elapsed = (SystemClock.elapsedRealtime() - clockAnchorRealMs) * speed
-                        (clockAnchorPosMs - elapsed.toLong()).coerceAtLeast(0L)
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        if (!isScrubbing) positionMs = currentTargetPosMs
-                    }
-
-                    if (currentTargetPosMs <= 40L) {
-                        if (isLooping) {
-                            frameQueue.clear()
-                            lastBatchTargetMs = specs.durationMs
-                            clockAnchorRealMs = SystemClock.elapsedRealtime()
-                            clockAnchorPosMs = specs.durationMs
-                            withContext(Dispatchers.Main) {
-                                positionMs = specs.durationMs
-                                startReverseAudioAtOriginalPos(specs.durationMs, startNow = true)
-                            }
-                            continue
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                isPlaying = false
-                                positionMs = 0L
-                                controlsVisible = true
-                                textureViewRef?.keepScreenOn = false
-                            }
-                            break
-                        }
-                    }
-
-                    if (frameQueue.isEmpty()) {
-                        val requestAt = minOf(currentTargetPosMs, (lastBatchTargetMs - 25L).coerceAtLeast(0L))
-                        val batch = ReverseMediaEngine.decodeReverseFrameBatch(retriever, specs, requestAt)
-                        if (batch.isEmpty()) {
-                            delay(40L)
-                            continue
-                        }
-                        batch.forEach { frameQueue.addLast(it) }
-                        lastBatchTargetMs = batch.last().first
-                    }
-
-                    // Drop stale frames that the reverse audio clock has already passed
-                    var chosen: Pair<Long, Bitmap>? = frameQueue.removeFirstOrNull()
-                    while (chosen != null && chosen.first > currentTargetPosMs + 90L && frameQueue.isNotEmpty()) {
-                        chosen = frameQueue.removeFirstOrNull()
-                    }
-                    if (chosen != null) {
-                        val frameTimeMs = chosen.first
-                        val waitMs = ((currentTargetPosMs - frameTimeMs) / speed).toLong().coerceIn(0L, 120L)
-                        if (waitMs > 8L) delay(waitMs)
-                        val imgBmp = chosen.second.asImageBitmap()
-                        withContext(Dispatchers.Main) {
-                            reverseFrameBitmap = imgBmp
-                        }
-                    } else {
-                        delay(20L)
-                    }
-                }
-            } catch (_: Throwable) {
-                // Cancelled or unsupported frame extraction
+                ReverseMediaEngine.produceReverseFramesIntoChannel(
+                    context = context,
+                    file = state.resolvedFile,
+                    uri = state.externalUri,
+                    specs = specs,
+                    startPosMs = startAtMs,
+                    singleFrameOnly = !isPlaying,
+                    channel = frameChannel
+                )
             } finally {
-                runCatching { retriever.release() }
+                frameChannel.close()
             }
+        }
+
+        try {
+            // Wait for first frame from GOP producer (~60-120ms) so audio & video start in lockstep!
+            val firstFrame = frameChannel.receiveCatching().getOrNull()
+            if (firstFrame != null) {
+                reverseFrameState.value = firstFrame.bitmap.asImageBitmap()
+            }
+            if (!isPlaying) return@LaunchedEffect
+
+            val syncStartPos = firstFrame?.timeMs?.coerceIn(0L, specs.durationMs) ?: startAtMs
+            positionMs = syncStartPos
+            startReverseAudioAtOriginalPos(syncStartPos, startNow = true)
+
+            var clockAnchorRealMs = SystemClock.elapsedRealtime()
+            var clockAnchorPosMs = syncStartPos
+            var lastSpeed = PLAYBACK_SPEEDS[speedIndex]
+            var lastHudPosUpdateMs = SystemClock.elapsedRealtime()
+
+            for (frame in frameChannel) {
+                if (!isActive || !isReversed || !isPlaying) break
+
+                while (isScrubbing && isActive && isReversed && isPlaying) {
+                    delay(30L)
+                    clockAnchorRealMs = SystemClock.elapsedRealtime()
+                    clockAnchorPosMs = positionMs
+                }
+                if (!isActive || !isReversed || !isPlaying) break
+
+                val speed = PLAYBACK_SPEEDS[speedIndex]
+                if (speed != lastSpeed) {
+                    val nowReal = SystemClock.elapsedRealtime()
+                    clockAnchorPosMs = (clockAnchorPosMs - ((nowReal - clockAnchorRealMs) * lastSpeed).toLong()).coerceAtLeast(0L)
+                    clockAnchorRealMs = nowReal
+                    lastSpeed = speed
+                }
+
+                val revMp = reverseAudioPlayer
+                val currentClockPosMs = if (revMp != null && reverseAudioDurationMs > 0L) {
+                    val revCur = runCatching { revMp.currentPosition.toLong() }.getOrNull() ?: 0L
+                    (reverseAudioDurationMs - revCur).coerceIn(0L, specs.durationMs)
+                } else {
+                    val elapsed = (SystemClock.elapsedRealtime() - clockAnchorRealMs) * speed
+                    (clockAnchorPosMs - elapsed.toLong()).coerceAtLeast(0L)
+                }
+
+                // Drop stale frame cleanly if audio clock is already > 55ms past it (keeps A/V tightly locked!)
+                if (frame.timeMs > currentClockPosMs + 55L) {
+                    continue
+                }
+
+                // Pace smoothly when frame is slightly ahead of audio clock
+                val leadMs = currentClockPosMs - frame.timeMs
+                if (leadMs > 6L) {
+                    val sleepMs = (leadMs / speed).toLong().coerceIn(4L, 120L)
+                    delay(sleepMs)
+                }
+                if (!isActive || !isReversed || !isPlaying) break
+
+                // Leaf-state write: ONLY ReverseVideoFrameLayer redraws (ZERO HUD recomposition!)
+                reverseFrameState.value = frame.bitmap.asImageBitmap()
+
+                val nowReal = SystemClock.elapsedRealtime()
+                if (!isScrubbing && nowReal - lastHudPosUpdateMs >= 120L) {
+                    lastHudPosUpdateMs = nowReal
+                    positionMs = frame.timeMs.coerceIn(0L, specs.durationMs)
+                }
+            }
+
+            // Reached 00:00 cleanly
+            if (isActive && isReversed && isPlaying) {
+                if (isLooping) {
+                    positionMs = specs.durationMs
+                    reverseSeekNonce++
+                } else {
+                    runCatching { reverseAudioPlayer?.pause() }
+                    isPlaying = false
+                    positionMs = 0L
+                    controlsVisible = true
+                    textureViewRef?.keepScreenOn = false
+                }
+            }
+        } finally {
+            producerJob.cancel()
+            frameChannel.close()
         }
     }
 
@@ -494,7 +504,7 @@ fun MediaQuickLookPlayer(
             runCatching { reverseAudioPlayer?.stop() }
             runCatching { reverseAudioPlayer?.release() }
             reverseAudioPlayer = null
-            reverseFrameBitmap = null
+            reverseFrameState.value = null
             runCatching { activeSurface?.release() }
             activeSurface = null
             ReverseMediaEngine.cleanupReverseCache(context)
@@ -553,7 +563,9 @@ fun MediaQuickLookPlayer(
                 }
                 isPlaying = true
                 textureViewRef?.keepScreenOn = true
-                startReverseAudioAtOriginalPos(positionMs, startNow = true)
+                if (!state.isVideo) {
+                    startReverseAudioAtOriginalPos(positionMs, startNow = true)
+                }
                 reverseSeekNonce++
             }
             hudInteractionTick++
@@ -581,7 +593,11 @@ fun MediaQuickLookPlayer(
         val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
         positionMs = clamped
         if (isReversed) {
-            startReverseAudioAtOriginalPos(clamped, startNow = isPlaying)
+            if (state.isVideo) {
+                runCatching { reverseAudioPlayer?.pause() }
+            } else {
+                startReverseAudioAtOriginalPos(clamped, startNow = isPlaying)
+            }
             reverseSeekNonce++
         } else if (isPrepared) {
             runCatching { mediaPlayer?.seekTo(clamped.toInt()) }
@@ -614,7 +630,7 @@ fun MediaQuickLookPlayer(
             // Switch smoothly back to normal forward playback at current timeline position
             isReversed = false
             runCatching { reverseAudioPlayer?.pause() }
-            reverseFrameBitmap = null
+            reverseFrameState.value = null
             val mp = mediaPlayer
             if (mp != null && isPrepared) {
                 runCatching {
@@ -755,17 +771,9 @@ fun MediaQuickLookPlayer(
                             .aspectRatio(aspectRatio, matchHeightConstraintsFirst = aspectRatio < 1f)
                     )
 
-                    // Reversed Video Frame Layer seamlessly covers TextureView while in Reverse Mode
-                    val revImg = reverseFrameBitmap
-                    if (isReversed && revImg != null) {
-                        Image(
-                            bitmap = revImg,
-                            contentDescription = "倒放视频画面",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black)
-                        )
+                    // Isolated leaf composable: ONLY this Image redraws per reverse frame (ZERO HUD recomposition!)
+                    if (isReversed) {
+                        ReverseVideoFrameLayer(frameState = reverseFrameState)
                     }
 
                     if (!isPrepared && !isReversed) {
@@ -1328,5 +1336,18 @@ fun MediaOpenChoiceDialog(
                 }
             }
         }
+    )
+}
+
+@Composable
+private fun ReverseVideoFrameLayer(frameState: State<ImageBitmap?>) {
+    val img = frameState.value ?: return
+    Image(
+        bitmap = img,
+        contentDescription = "倒放视频画面",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
     )
 }

@@ -65,6 +65,7 @@ enum class RecentCategoryFilter(val label: String) {
     ALL("全部"),
     IMAGE("图片"),
     VIDEO("视频"),
+    AUDIO("音频"),
     DOC("文档/PDF"),
     ARCHIVE("压缩包"),
     APK("安装包")
@@ -131,6 +132,7 @@ fun RecentsFilesView(
             RecentCategoryFilter.ALL -> files
             RecentCategoryFilter.IMAGE -> files.filter { it.category == FileCategory.IMAGE }
             RecentCategoryFilter.VIDEO -> files.filter { it.category == FileCategory.VIDEO }
+            RecentCategoryFilter.AUDIO -> files.filter { it.category == FileCategory.AUDIO }
             RecentCategoryFilter.DOC -> files.filter {
                 it.category == FileCategory.PDF || it.category == FileCategory.DOCUMENT || it.category == FileCategory.CODE
             }
