@@ -77,6 +77,12 @@ object PathRouter {
         return normalized == "$root/Android/data" || normalized == "$root/Android/obb"
     }
 
+    fun isAndroidRoot(path: String, allowedRoots: List<String>): Boolean {
+        val normalized = normalize(path)
+        val root = findVolumeRoot(normalized, allowedRoots) ?: return false
+        return normalized == "$root/Android"
+    }
+
     /**
      * If path is `<root>/Android/data/<pkg>...` or `<root>/Android/obb/<pkg>...`, returns `<pkg>`.
      */

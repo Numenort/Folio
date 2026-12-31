@@ -72,6 +72,24 @@ class PathRouterTest {
     }
 
     @Test
+    fun androidRootAndDataObbRootDetectionMatchesExactTargets() {
+        assertTrue(PathRouter.isAndroidRoot("/storage/emulated/0/Android", roots))
+        assertTrue(PathRouter.isAndroidRoot("/storage/emulated/0/Android/", roots))
+        assertTrue(PathRouter.isAndroidRoot("/storage/ABCD-1234/Android", roots))
+        assertFalse(PathRouter.isAndroidRoot("/storage/emulated/0", roots))
+        assertFalse(PathRouter.isAndroidRoot("/storage/emulated/0/Android/data", roots))
+        assertFalse(PathRouter.isAndroidRoot("/storage/emulated/0/Android/obb", roots))
+        assertFalse(PathRouter.isAndroidRoot("/storage/emulated/0/Download/Android", roots))
+
+        assertTrue(PathRouter.isAndroidDataOrObbRoot("/storage/emulated/0/Android/data", roots))
+        assertTrue(PathRouter.isAndroidDataOrObbRoot("/storage/emulated/0/Android/obb", roots))
+        assertTrue(PathRouter.isAndroidDataOrObbRoot("/storage/ABCD-1234/Android/data", roots))
+        assertTrue(PathRouter.isAndroidDataOrObbRoot("/storage/ABCD-1234/Android/obb", roots))
+        assertFalse(PathRouter.isAndroidDataOrObbRoot("/storage/emulated/0/Android/data/com.tencent.mm", roots))
+        assertFalse(PathRouter.isAndroidDataOrObbRoot("/storage/emulated/0/Android/media", roots))
+    }
+
+    @Test
     fun safDocumentIdRoundTripWorks() {
         assertEquals(
             "primary:Android/data/com.tencent.mm",

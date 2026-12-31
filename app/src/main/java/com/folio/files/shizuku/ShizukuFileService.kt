@@ -342,6 +342,7 @@ class ShizukuFileService : IShizukuFileService.Stub {
             return runCatching { Files.size(root) }.getOrDefault(0L)
         }
         val stack = ArrayDeque<Pair<String, LongArray>>()
+        var runningTotal = 0L
         try {
             Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
@@ -351,8 +352,12 @@ class ShizukuFileService : IShizukuFileService.Stub {
                 }
 
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (!attrs.isSymbolicLink && stack.isNotEmpty()) {
-                        stack.last().second[0] += attrs.size()
+                    if (!attrs.isSymbolicLink) {
+                        val sz = attrs.size()
+                        runningTotal += sz
+                        if (stack.isNotEmpty()) {
+                            stack.last().second[0] += sz
+                        }
                     }
                     return FileVisitResult.CONTINUE
                 }
@@ -373,9 +378,13 @@ class ShizukuFileService : IShizukuFileService.Stub {
                 }
             })
         } catch (_: Exception) {
-            // Return cached or partial total
+            // Preserve partial total if any entry throws unexpectedly
         }
-        return subtreeSizeCache[norm] ?: 0L
+        val resolved = subtreeSizeCache[norm] ?: runningTotal
+        if (resolved > 0L) {
+            subtreeSizeCache[norm] = resolved
+        }
+        return resolved
     }
 
     override fun search(

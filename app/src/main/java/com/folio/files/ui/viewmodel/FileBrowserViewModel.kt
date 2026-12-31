@@ -262,10 +262,16 @@ class FileBrowserViewModel(application: Application) : AndroidViewModel(applicat
                 val prev = _uiState.value.shizukuStatus
                 _uiState.update { it.copy(shizukuStatus = status) }
                 if (status == ShizukuStatus.READY && prev != ShizukuStatus.READY) {
+                    engine.invalidateCache()
                     storageAnalyzer.invalidate()
-                    if (_uiState.value.isCurrentPathRestricted) {
+                    val curState = _uiState.value
+                    val isAndroidDir = PathRouter.isAndroidRoot(
+                        curState.currentPath,
+                        curState.volumes.map { it.rootPath }
+                    )
+                    if (curState.isCurrentPathRestricted || isAndroidDir) {
                         refreshCurrentDirectory(forceReload = true)
-                    } else if (_uiState.value.isUsageChartMode) {
+                    } else if (curState.isUsageChartMode) {
                         analyzeCurrentDirectory(forceRefresh = false)
                     }
                 }

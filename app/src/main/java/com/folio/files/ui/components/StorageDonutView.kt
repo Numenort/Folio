@@ -256,13 +256,13 @@ private fun DonutSummaryCard(
                         )
                     } else if (analysis.includesRestrictedAndroidDirs) {
                         Text(
-                            text = "已含 Android/data · 点击扇区或目录可下钻",
+                            text = "已含 Android/data 与 obb · 点击扇区或目录可下钻",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.success
                         )
                     } else if (analysis.skippedRestrictedAndroidDirs) {
                         Text(
-                            text = "未含 Android/data（连接 Shizuku 可补全统计）",
+                            text = "未含 Android/data 与 obb（连接 Shizuku 可补全统计）",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.warning
                         )

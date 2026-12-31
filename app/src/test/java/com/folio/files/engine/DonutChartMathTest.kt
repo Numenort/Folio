@@ -111,4 +111,40 @@ class DonutChartMathTest {
         assertEquals(360f, slices.sumOf { it.sweepAngleDeg.toDouble() }.toFloat(), 0.01f)
         assertTrue(ranked.first().isSystemVirtual)
     }
+
+    @Test
+    fun androidDirectoryPreservesDataObbSubtitleOverrideInInternalStorageRing() {
+        val androidHint = "含 data (72.0 GB) · obb (15.0 GB)"
+        val entries = listOf(
+            DonutChartMath.RawEntry("/storage/emulated/0/DCIM", "DCIM", true, 40_000_000_000L),
+            DonutChartMath.RawEntry(
+                path = "/storage/emulated/0/Android",
+                name = "Android",
+                isDirectory = true,
+                bytes = 90_000_000_000L,
+                subtitleOverride = androidHint
+            ),
+            DonutChartMath.RawEntry(
+                path = DonutChartMath.SYSTEM_VIRTUAL_PATH,
+                name = "应用与系统占用",
+                isDirectory = false,
+                bytes = 90_000_000_000L,
+                isSystemVirtual = true,
+                subtitleOverride = "已装应用本体、/data/data 私有数据及系统分区（无 Root 不可浏览）"
+            )
+        )
+        val (slices, ranked) = DonutChartMath.buildChartData(entries)
+        assertEquals(3, slices.size)
+        assertEquals(360f, slices.sumOf { it.sweepAngleDeg.toDouble() }.toFloat(), 0.01f)
+
+        val androidItem = ranked.first { it.path == "/storage/emulated/0/Android" }
+        assertEquals(androidHint, androidItem.subtitleOverride)
+        assertEquals(90.0 / 220.0, androidItem.fraction.toDouble(), 0.001)
+        assertFalse(androidItem.isSystemVirtual)
+
+        val androidSlice = slices.first { it.path == "/storage/emulated/0/Android" }
+        assertTrue(androidSlice.isDirectory)
+        assertFalse(androidSlice.isOthersGroup)
+        assertEquals(90_000_000_000L, androidSlice.bytes)
+    }
 }

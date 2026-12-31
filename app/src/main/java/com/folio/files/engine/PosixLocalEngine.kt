@@ -417,7 +417,25 @@ class PosixLocalEngine(
                 backend = backendTag
             )
         } catch (_: Exception) {
-            null
+            // Android 13-15 FUSE can reject lstat/readAttributes on /Android/data and /Android/obb.
+            // Preserve the directory entry instead of silently hiding it from /Android listings.
+            val fullPath = PathRouter.normalize(entry.toString())
+            if (parentPath.endsWith("/Android") && (name == "data" || name == "obb")) {
+                FileNode(
+                    path = fullPath,
+                    name = name,
+                    parentPath = parentPath,
+                    isDirectory = true,
+                    size = -1L,
+                    lastModified = 0L,
+                    extension = "",
+                    isHidden = isHidden,
+                    isSymlink = false,
+                    backend = backendTag
+                )
+            } else {
+                null
+            }
         }
     }
 

@@ -127,6 +127,16 @@ class UnifiedFileEngine(
 
         val rawListing = if (isRestrictedOnCurrentOs(norm, roots)) {
             listRestrictedDirectory(norm, showHidden, roots)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            PathRouter.isAndroidRoot(norm, roots) &&
+            shizukuEngine.isReady()
+        ) {
+            val shizukuRes = shizukuEngine.listDirectory(norm, showHidden)
+            if (shizukuRes.accessState == DirectoryAccessState.ACCESSIBLE && shizukuRes.items.isNotEmpty()) {
+                shizukuRes
+            } else {
+                posixEngine.listDirectory(norm, showHidden)
+            }
         } else {
             val local = posixEngine.listDirectory(norm, showHidden)
             if (local.accessState == DirectoryAccessState.ACCESSIBLE) {

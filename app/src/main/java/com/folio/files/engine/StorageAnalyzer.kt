@@ -8,6 +8,7 @@ import com.folio.files.model.StorageAnalysisState
 import com.folio.files.model.StorageBackend
 import com.folio.files.model.StorageUsageItem
 import com.folio.files.model.StorageVolumeInfo
+import com.folio.files.util.FileFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -315,7 +316,8 @@ class StorageAnalyzer(
         val fileCount: Int,
         val includesRestricted: Boolean,
         val skippedRestricted: Boolean,
-        val scannedAtMs: Long
+        val scannedAtMs: Long,
+        val subtitleHint: String? = null
     )
 
     private val subtreeCache = ConcurrentHashMap<String, SubtreeMetrics>()
@@ -377,6 +379,7 @@ class StorageAnalyzer(
         fun buildStateFromMaps(
             bytesMap: Map<String, Long>,
             filesMap: Map<String, Int>,
+            subtitleMap: Map<String, String>,
             includedRestricted: Boolean,
             skippedRestricted: Boolean,
             scanning: Boolean
@@ -390,7 +393,8 @@ class StorageAnalyzer(
                         isDirectory = child.isDirectory,
                         bytes = bytesMap[child.path] ?: 0L,
                         fileCount = filesMap[child.path] ?: 0,
-                        node = child
+                        node = child,
+                        subtitleOverride = subtitleMap[child.path]
                     )
                 )
             }
@@ -448,6 +452,7 @@ class StorageAnalyzer(
         if (allCached) {
             val bytesMap = HashMap<String, Long>(children.size)
             val filesMap = HashMap<String, Int>(children.size)
+            val subtitleMap = HashMap<String, String>()
             var anyIncluded = false
             var anySkipped = false
             for (child in children) {
@@ -458,17 +463,19 @@ class StorageAnalyzer(
                     val m = subtreeCache[child.path]!!
                     bytesMap[child.path] = m.totalBytes
                     filesMap[child.path] = m.fileCount
+                    m.subtitleHint?.let { subtitleMap[child.path] = it }
                     if (m.includesRestricted) anyIncluded = true
                     if (m.skippedRestricted) anySkipped = true
                 }
             }
-            val finalState = buildStateFromMaps(bytesMap, filesMap, anyIncluded, anySkipped, scanning = false)
+            val finalState = buildStateFromMaps(bytesMap, filesMap, subtitleMap, anyIncluded, anySkipped, scanning = false)
             subtreeCache[normPath] = SubtreeMetrics(
                 totalBytes = finalState.scannedUserBytes,
                 fileCount = finalState.totalFileCount,
                 includesRestricted = anyIncluded,
                 skippedRestricted = anySkipped,
-                scannedAtMs = System.currentTimeMillis()
+                scannedAtMs = System.currentTimeMillis(),
+                subtitleHint = buildAndroidRootSubtitleHint(normPath, allowedRoots, bytesMap, anyIncluded, anySkipped)
             )
             send(finalState)
             return@channelFlow
@@ -477,6 +484,7 @@ class StorageAnalyzer(
         // Cold or partial scan: initialize known items immediately, then scan remaining subdirs in parallel
         val workingBytes = ConcurrentHashMap<String, Long>(children.size)
         val workingFiles = ConcurrentHashMap<String, Int>(children.size)
+        val workingSubtitles = ConcurrentHashMap<String, String>()
         val includedRestrictedFlag = AtomicBoolean(false)
         val skippedRestrictedFlag = AtomicBoolean(false)
 
@@ -489,6 +497,7 @@ class StorageAnalyzer(
                 if (cached != null && !(shizukuReady && cached.skippedRestricted)) {
                     workingBytes[child.path] = cached.totalBytes
                     workingFiles[child.path] = cached.fileCount
+                    cached.subtitleHint?.let { workingSubtitles[child.path] = it }
                     if (cached.includesRestricted) includedRestrictedFlag.set(true)
                     if (cached.skippedRestricted) skippedRestrictedFlag.set(true)
                 } else {
@@ -502,6 +511,7 @@ class StorageAnalyzer(
             buildStateFromMaps(
                 workingBytes,
                 workingFiles,
+                workingSubtitles,
                 includedRestrictedFlag.get(),
                 skippedRestrictedFlag.get(),
                 scanning = true
@@ -528,7 +538,7 @@ class StorageAnalyzer(
                             PathRouter.isRestrictedAndroidPath(child.path, allowedRoots)
 
                         val metrics = when {
-                            isRestrictedChild -> scanRestrictedSubtree(child.path)
+                            isRestrictedChild -> scanRestrictedSubtree(child.path, allowedRoots)
                             child.backend == StorageBackend.LOCAL_POSIX ||
                                 child.backend == StorageBackend.SD_CARD ->
                                 scanPosixSubtreeBottomUp(child.path, allowedRoots)
@@ -546,6 +556,7 @@ class StorageAnalyzer(
 
                         workingBytes[child.path] = metrics.totalBytes
                         workingFiles[child.path] = metrics.fileCount
+                        metrics.subtitleHint?.let { workingSubtitles[child.path] = it }
                         if (metrics.includesRestricted) includedRestrictedFlag.set(true)
                         if (metrics.skippedRestricted) skippedRestrictedFlag.set(true)
 
@@ -556,6 +567,7 @@ class StorageAnalyzer(
                                 buildStateFromMaps(
                                     workingBytes,
                                     workingFiles,
+                                    workingSubtitles,
                                     includedRestrictedFlag.get(),
                                     skippedRestrictedFlag.get(),
                                     scanning = true
@@ -570,6 +582,7 @@ class StorageAnalyzer(
         val finalState = buildStateFromMaps(
             workingBytes,
             workingFiles,
+            workingSubtitles,
             includedRestrictedFlag.get(),
             skippedRestrictedFlag.get(),
             scanning = false
@@ -579,17 +592,33 @@ class StorageAnalyzer(
             fileCount = finalState.totalFileCount,
             includesRestricted = finalState.includesRestrictedAndroidDirs,
             skippedRestricted = finalState.skippedRestrictedAndroidDirs,
-            scannedAtMs = System.currentTimeMillis()
+            scannedAtMs = System.currentTimeMillis(),
+            subtitleHint = buildAndroidRootSubtitleHint(
+                normPath,
+                allowedRoots,
+                workingBytes,
+                finalState.includesRestrictedAndroidDirs,
+                finalState.skippedRestrictedAndroidDirs
+            )
         )
         send(finalState)
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun scanRestrictedSubtree(dirPath: String): SubtreeMetrics {
+    private suspend fun scanRestrictedSubtree(
+        dirPath: String,
+        allowedRoots: List<String>
+    ): SubtreeMetrics {
         val now = System.currentTimeMillis()
         val norm = PathRouter.normalize(dirPath)
         return when {
             engine.shizukuEngine.isReady() -> {
-                val bytes = engine.shizukuEngine.calculateSize(norm)
+                // When scanning /Android/data or /Android/obb root, list packages and compute
+                // per-package sizes in 4-way parallel via Shizuku — faster AND warms drill-down cache!
+                val bytes = if (PathRouter.isAndroidDataOrObbRoot(norm, allowedRoots)) {
+                    scanRestrictedRootParallelViaShizuku(norm, now)
+                } else {
+                    engine.shizukuEngine.calculateSize(norm)
+                }
                 SubtreeMetrics(bytes, 0, includesRestricted = true, skippedRestricted = false, scannedAtMs = now)
                     .also { subtreeCache[norm] = it }
             }
@@ -605,10 +634,49 @@ class StorageAnalyzer(
         }
     }
 
+    private suspend fun scanRestrictedRootParallelViaShizuku(rootPath: String, nowMs: Long): Long {
+        val listing = engine.shizukuEngine.listDirectory(rootPath, showHidden = true)
+        if (listing.accessState != DirectoryAccessState.ACCESSIBLE || listing.items.isEmpty()) {
+            return engine.shizukuEngine.calculateSize(rootPath)
+        }
+        val sem = Semaphore(permits = 4)
+        val total = AtomicLong(0L)
+        coroutineScope {
+            listing.items.map { item ->
+                async(Dispatchers.IO) {
+                    if (!item.isDirectory) {
+                        total.addAndGet(item.size.coerceAtLeast(0L))
+                    } else {
+                        val cached = subtreeCache[item.path]
+                        val pkgBytes = if (cached != null && !cached.skippedRestricted) {
+                            cached.totalBytes
+                        } else {
+                            sem.withPermit {
+                                currentCoroutineContext().ensureActive()
+                                val sz = engine.shizukuEngine.calculateSize(item.path)
+                                subtreeCache[item.path] = SubtreeMetrics(
+                                    totalBytes = sz,
+                                    fileCount = 0,
+                                    includesRestricted = true,
+                                    skippedRestricted = false,
+                                    scannedAtMs = nowMs
+                                )
+                                sz
+                            }
+                        }
+                        total.addAndGet(pkgBytes)
+                    }
+                }
+            }.awaitAll()
+        }
+        return total.get()
+    }
+
     /**
      * Single-pass NIO bottom-up walk that caches every visited subdirectory's recursive size.
-     * When encountering /Android/data or /Android/obb on Android 11+, automatically delegates
-     * that subtree to Shizuku (or SAF) instead of silently failing with AccessDeniedException!
+     * When walking /Android (or encountering /Android/data and /Android/obb via either
+     * preVisitDirectory OR visitFileFailed on Android 13-15 FUSE), explicitly delegates
+     * those subtrees to Shizuku/SAF so Internal Storage accurately includes them!
      */
     private suspend fun scanPosixSubtreeBottomUp(
         rootDirPath: String,
@@ -623,7 +691,17 @@ class StorageAnalyzer(
         val now = System.currentTimeMillis()
         val stack = ArrayDeque<MutableDirAcc>()
         val coroutineCtx = currentCoroutineContext()
-        val restrictedRootsToDelegate = ArrayList<Pair<String, String>>() // (restrictedDirPath, parentDirPath)
+        val restrictedRootsToDelegate = LinkedHashSet<String>()
+
+        // CRITICAL for Android 13-15 (MagicOS / OneUI / HyperOS):
+        // Never rely on unprivileged POSIX walkFileTree discovering Android/data or Android/obb,
+        // because FUSE often rejects lstat/opendir with EACCES before preVisitDirectory fires.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            PathRouter.isAndroidRoot(normRoot, allowedRoots)
+        ) {
+            restrictedRootsToDelegate.add("$normRoot/data")
+            restrictedRootsToDelegate.add("$normRoot/obb")
+        }
 
         try {
             Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
@@ -634,8 +712,7 @@ class StorageAnalyzer(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                         PathRouter.isAndroidDataOrObbRoot(dirStr, allowedRoots)
                     ) {
-                        val parentStr = dir.parent?.toString()?.let { PathRouter.normalize(it) }.orEmpty()
-                        restrictedRootsToDelegate.add(dirStr to parentStr)
+                        restrictedRootsToDelegate.add(dirStr)
                         return FileVisitResult.SKIP_SUBTREE
                     }
                     stack.addLast(MutableDirAcc(dirStr))
@@ -653,6 +730,12 @@ class StorageAnalyzer(
                 }
 
                 override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    val failedStr = PathRouter.normalize(file.toString())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        PathRouter.isAndroidDataOrObbRoot(failedStr, allowedRoots)
+                    ) {
+                        restrictedRootsToDelegate.add(failedStr)
+                    }
                     return FileVisitResult.CONTINUE
                 }
 
@@ -679,30 +762,88 @@ class StorageAnalyzer(
             // Preserve whatever subtrees finished cleanly
         }
 
-        // Delegate any encountered /Android/data or /Android/obb subtrees to Shizuku/SAF and bubble sums upward!
-        var anyIncluded = false
-        var anySkipped = false
-        var delegatedTotalBytes = 0L
-        for ((restrictedPath, _) in restrictedRootsToDelegate) {
-            coroutineCtx.ensureActive()
-            val sub = scanRestrictedSubtree(restrictedPath)
-            delegatedTotalBytes += sub.totalBytes
-            if (sub.includesRestricted) anyIncluded = true
-            if (sub.skippedRestricted) anySkipped = true
-        }
+        // Delegate any /Android/data and /Android/obb subtrees to Shizuku/SAF in parallel and bubble sums upward!
+        if (restrictedRootsToDelegate.isNotEmpty()) {
+            val delegatedResults = coroutineScope {
+                restrictedRootsToDelegate.map { restrictedPath ->
+                    async(Dispatchers.IO) {
+                        restrictedPath to scanRestrictedSubtree(restrictedPath, allowedRoots)
+                    }
+                }.awaitAll()
+            }
+            var anyIncluded = false
+            var anySkipped = false
+            var delegatedTotalBytes = 0L
+            val delegatedBytesMap = HashMap<String, Long>(delegatedResults.size)
+            for ((pathStr, sub) in delegatedResults) {
+                delegatedTotalBytes += sub.totalBytes
+                delegatedBytesMap[pathStr] = sub.totalBytes
+                if (sub.includesRestricted) anyIncluded = true
+                if (sub.skippedRestricted) anySkipped = true
+            }
 
-        if (delegatedTotalBytes > 0L || anyIncluded || anySkipped) {
+            val hint = buildAndroidRootSubtitleHint(
+                normRoot,
+                allowedRoots,
+                delegatedBytesMap,
+                anyIncluded,
+                anySkipped
+            )
+
             val base = subtreeCache[normRoot] ?: SubtreeMetrics(0L, 0, false, false, now)
             val updated = base.copy(
                 totalBytes = base.totalBytes + delegatedTotalBytes,
                 includesRestricted = base.includesRestricted || anyIncluded,
-                skippedRestricted = base.skippedRestricted || anySkipped
+                skippedRestricted = base.skippedRestricted || anySkipped,
+                subtitleHint = hint
             )
             subtreeCache[normRoot] = updated
             return updated
         }
 
         return subtreeCache[normRoot] ?: SubtreeMetrics(0L, 0, false, false, now)
+    }
+
+    private fun buildAndroidRootSubtitleHint(
+        normRoot: String,
+        allowedRoots: List<String>,
+        childBytes: Map<String, Long>,
+        anyIncluded: Boolean,
+        anySkipped: Boolean
+    ): String? {
+        if (!PathRouter.isAndroidRoot(normRoot, allowedRoots)) return null
+        val dataPath = "$normRoot/data"
+        val obbPath = "$normRoot/obb"
+        val dataMetrics = subtreeCache[dataPath]
+        val obbMetrics = subtreeCache[obbPath]
+        val dataIncluded = dataMetrics?.includesRestricted == true
+        val obbIncluded = obbMetrics?.includesRestricted == true
+        val includedParts = ArrayList<String>(2)
+        if (dataIncluded) {
+            val sz = childBytes[dataPath] ?: dataMetrics?.totalBytes ?: 0L
+            includedParts.add("data (${FileFormatters.formatSize(sz)})")
+        }
+        if (obbIncluded) {
+            val sz = childBytes[obbPath] ?: obbMetrics?.totalBytes ?: 0L
+            includedParts.add("obb (${FileFormatters.formatSize(sz)})")
+        }
+        return when {
+            includedParts.isNotEmpty() && !anySkipped -> "含 ${includedParts.joinToString(" · ")}"
+            includedParts.isNotEmpty() && anySkipped -> {
+                val missing = buildList {
+                    if (!dataIncluded) add("data")
+                    if (!obbIncluded) add("obb")
+                }.joinToString("/")
+                "含 ${includedParts.joinToString(" · ")}（未授权 $missing）"
+            }
+            anySkipped -> "未授权 Shizuku，暂不含 data / obb"
+            anyIncluded -> {
+                val dSz = childBytes[dataPath] ?: 0L
+                val oSz = childBytes[obbPath] ?: 0L
+                "含 data (${FileFormatters.formatSize(dSz)}) · obb (${FileFormatters.formatSize(oSz)})"
+            }
+            else -> null
+        }
     }
 
     private class MutableDirAcc(
