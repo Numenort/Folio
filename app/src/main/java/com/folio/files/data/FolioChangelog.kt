@@ -18,6 +18,16 @@ object FolioChangelog {
 
     val allReleases: List<FolioReleaseNote> = listOf(
         FolioReleaseNote(
+            versionCode = 15,
+            versionName = "1.8.0",
+            title = "音视频倒放 · 圣诞与四季主题 · 弹窗精修",
+            highlights = listOf(
+                "新增音视频真倒放功能：在内置播放器点击「倒放」即可实现音频（MP3/FLAC/WAV/M4A 等）与视频（MP4/MKV/MOV 等）画面 + 声音同步倒放，支持进度拖拽、倍速、循环与自动清理零残留",
+                "新增 5 款主题：🎄 圣诞（暖雪松红）、🌸 春（樱花雾粉）、🌊 夏（晴海蔚蓝）、🍁 秋（枫叶流金）、❄️ 冬（霜雪极夜），侧边栏带配色圆点一键切换",
+                "弹窗交互优化：更新日志与音视频打开方式弹窗的确认/操作按钮改为居中对齐，「记住本次选择」升级为带书签图标与开关的高亮卡片"
+            )
+        ),
+        FolioReleaseNote(
             versionCode = 14,
             versionName = "1.7.1",
             title = "内置音视频自动播放 & 版本更新日志",

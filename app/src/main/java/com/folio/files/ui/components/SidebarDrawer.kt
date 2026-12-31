@@ -578,37 +578,97 @@ private fun ThemeModeSelector(
     onSelect: (AppThemeMode) -> Unit
 ) {
     val palette = FolioThemeTokens.palette
-    val options = listOf(
+    val baseOptions = listOf(
         AppThemeMode.SYSTEM to "自动",
         AppThemeMode.LIGHT to "浅色",
         AppThemeMode.DARK to "深色",
         AppThemeMode.OLED_BLACK to "纯黑"
     )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(palette.surfaceSubtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.forEach { (mode, title) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) palette.surfaceElevated else Color.Transparent)
-                    .clickable { onSelect(mode) }
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center
+    data class SeasonalThemeOption(
+        val mode: AppThemeMode,
+        val label: String,
+        val swatch: Color,
+        val secondaryDot: Color
+    )
+    val seasonalOptions = listOf(
+        SeasonalThemeOption(AppThemeMode.CHRISTMAS, "🎄 圣诞", Color(0xFFC41E3A), Color(0xFF15803D)),
+        SeasonalThemeOption(AppThemeMode.SPRING, "🌸 春", Color(0xFFDB4B7E), Color(0xFF1E9E63)),
+        SeasonalThemeOption(AppThemeMode.SUMMER, "🌊 夏", Color(0xFF0284C7), Color(0xFF0D9488)),
+        SeasonalThemeOption(AppThemeMode.AUTUMN, "🍁 秋", Color(0xFFC2410C), Color(0xFFB45309)),
+        SeasonalThemeOption(AppThemeMode.WINTER, "❄️ 冬", Color(0xFF0B1320), Color(0xFF7DD3FC))
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(palette.surfaceSubtle)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            baseOptions.forEach { (mode, title) ->
+                val isSelected = mode == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) palette.surfaceElevated else Color.Transparent)
+                        .clickable { onSelect(mode) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) palette.accent else palette.textSecondary
+                    )
+                }
+            }
+        }
+
+        // Festive & Four Seasons Theme Grid (2 rows: Christmas + Spring/Summer, Autumn/Winter)
+        val rows = listOf(seasonalOptions.take(3), seasonalOptions.drop(3))
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) palette.textPrimary else palette.textSecondary
-                )
+                rowItems.forEach { opt ->
+                    val isSelected = opt.mode == selected
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) palette.accentSoft else palette.surfaceSubtle.copy(alpha = 0.72f))
+                            .border(
+                                width = if (isSelected) 1.2.dp else 0.5.dp,
+                                color = if (isSelected) palette.accent else palette.hairline,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onSelect(opt.mode) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(opt.swatch)
+                                .border(1.dp, opt.secondaryDot, CircleShape)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = opt.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) palette.accent else palette.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

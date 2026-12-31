@@ -172,11 +172,22 @@ fun ChangelogDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(10.dp)
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(if (showFullHistoryInitially) "关闭" else "知道了，开始体验", fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .height(44.dp)
+                ) {
+                    Text(
+                        text = if (showFullHistoryInitially) "关闭" else "知道了，开始体验",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     )

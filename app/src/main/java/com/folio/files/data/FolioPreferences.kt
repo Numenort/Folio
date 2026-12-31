@@ -11,7 +11,12 @@ enum class AppThemeMode {
     SYSTEM,
     LIGHT,
     DARK,
-    OLED_BLACK
+    OLED_BLACK,
+    CHRISTMAS,
+    SPRING,
+    SUMMER,
+    AUTUMN,
+    WINTER
 }
 
 enum class MediaOpenBehavior {
